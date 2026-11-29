@@ -54,12 +54,20 @@ function CandidateThumb({ assetId, kind, index, selected, busy, onSelect, onView
   );
 }
 
+/** 等待提示按类型区分：生图通常几十秒，视频才需要按分钟等。 */
+const WAIT_HINT: Record<CandidateKind, string> = {
+  image: '生图通常几十秒内完成',
+  video: '视频生成可能需要几分钟',
+  audio: '音频生成通常很快',
+  text: '生成中',
+};
+
 export function CandidateList({ run, kind, busy, onSelect }: CandidateListProps) {
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
 
   if (!run) return <p className="inspector-note">运行完成后在这里选择候选。</p>;
   if (run.status === 'queued' || run.status === 'running') {
-    return <p className="inspector-note">{statusOf(run).label}…生图可能需要几分钟，完成后在这里选择候选。</p>;
+    return <p className="inspector-note">{statusOf(run).label}…{WAIT_HINT[kind]}，完成后在这里选择候选。</p>;
   }
   if (run.status === 'failed') {
     return <p className="inspector-warning">最近一次运行失败：{run.error?.message ?? '未知错误'}</p>;
