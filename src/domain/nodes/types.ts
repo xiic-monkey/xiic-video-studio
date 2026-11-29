@@ -4,6 +4,13 @@ export interface PortDef {
   key: string;
   label: string;
   dataType: DataType;
+  /**
+   * 连线角色。
+   *
+   * 后端网关只识别这几个：first_frame、last_frame、reference_image、
+   * reference_video、reference_audio。其余角色（style_ref、source_image 等）
+   * 没有专门分支，靠素材 kind 兜底，发出去和普通参考图没有区别。
+   */
   role?: EdgeRole;
   multi?: boolean;
   required?: boolean;

@@ -85,6 +85,15 @@ describe('node definitions', () => {
     expect(reference.map((port) => port.key)).toEqual(['prompt', 'references', 'referenceVideo', 'referenceAudio']);
   });
 
+  it('文生视频模式不接受任何素材端口', () => {
+    // 端口亮着却连不上、或连上了校验又报模式冲突，都会让节点永远跑不了。
+    // 三种模式互斥：t2v 只有提示词。
+    const def = getNodeDefinition('video')!;
+    const base = createNode('video', { x: 0, y: 0 });
+    const t2v = visibleInputPorts(def, { ...base, data: { ...base.data, mode: 't2v' } });
+    expect(t2v.map((port) => port.key)).toEqual(['prompt']);
+  });
+
   it('derives edge roles from the target port first', () => {
     const def = getNodeDefinition('video')!;
     const start = def.inputs.find((port) => port.key === 'start')!;

@@ -5,7 +5,8 @@ import type { CacheContext } from '../domain/graph/cacheKey';
 import { edge, makeDoc, node } from '../domain/graph/testFixtures';
 import { topoSort } from '../domain/graph/topo';
 import { validateBoard } from '../domain/graph/validate';
-import { danglingEdgeCount, recordMeasured, resetMappingCaches, toFlowEdges, toFlowNodes } from './mapping';
+import { danglingEdgeCount, pickDropPort, planDropConnection, recordMeasured, resetMappingCaches, toFlowEdges, toFlowNodes } from './mapping';
+import { createNode, getNodeDefinition } from '../domain/nodes/definitions';
 
 function run(nodeId: string, id: string): RunRecord {
   return {
@@ -59,6 +60,96 @@ describe('canvas mapping', () => {
     const doc = makeDoc([node('t', 'text')], [edge('e1', 't', 'missing')]);
     expect(toFlowEdges(doc)).toEqual([]);
     expect(danglingEdgeCount(doc)).toBe(1);
+  });
+});
+
+describe('拖素材落到节点上时自动接哪个端口', () => {
+  function video(mode: string) {
+    const base = createNode('video', { x: 0, y: 0 });
+    return { ...base, data: { ...base.data, mode } };
+  }
+
+  it('文生视频模式不接受素材：不选端口，也不连一条必然报错的边', () => {
+    const def = getNodeDefinition('video')!;
+    expect(pickDropPort(def, video('t2v'), 'image')).toBeUndefined();
+    expect(pickDropPort(def, video('t2v'), 'video')).toBeUndefined();
+    expect(pickDropPort(def, video('t2v'), 'audio')).toBeUndefined();
+  });
+
+  it('全能参考模式接参考素材，首尾帧模式接首帧', () => {
+    const def = getNodeDefinition('video')!;
+    expect(pickDropPort(def, video('reference'), 'image')?.key).toBe('references');
+    expect(pickDropPort(def, video('reference'), 'video')?.key).toBe('referenceVideo');
+    expect(pickDropPort(def, video('reference'), 'audio')?.key).toBe('referenceAudio');
+    expect(pickDropPort(def, video('firstLast'), 'image')?.key).toBe('start');
+  });
+
+  it('图片节点优先接参考图', () => {
+    const def = getNodeDefinition('image')!;
+    const target = createNode('image', { x: 0, y: 0 });
+    expect(pickDropPort(def, target, 'image')?.key).toBe('references');
+  });
+
+  it('没有匹配端口时返回 undefined', () => {
+    const def = getNodeDefinition('note')!;
+    const target = createNode('note', { x: 0, y: 0 });
+    expect(pickDropPort(def, target, 'image')).toBeUndefined();
+    expect(pickDropPort(undefined, target, 'image')).toBeUndefined();
+  });
+});
+
+describe('拖放连线决策', () => {
+  function video(mode: string) {
+    const base = createNode('video', { x: 0, y: 0 });
+    return { ...base, data: { ...base.data, mode } };
+  }
+
+  it('文生视频模式不接受素材：不连，也不报错', () => {
+    const target = video('t2v');
+    const doc = makeDoc([node('src', 'image_source', { kind: 'image', assetId: 'a1' }), target], []);
+    const plan = planDropConnection(doc, 'src', 'image', target, 'image');
+    expect(plan.port).toBeUndefined();
+    expect(plan.blocked).toBeUndefined();
+  });
+
+  it('单入端口换源：摘掉旧边再连，不被「只能连接一个来源」拦住', () => {
+    // 局部重绘的「源图」是单入端口，拖新图上去应该换掉旧图。
+    const target = node('ip', 'inpaint', { prompt: '换成红衣' });
+    const doc = makeDoc(
+      [node('src1', 'image_source', { kind: 'image', assetId: 'a1' }), node('src2', 'image_source', { kind: 'image', assetId: 'a2' }), target],
+      [edge('e1', 'src1', 'ip', 'image', 'source', 'source_image')],
+    );
+    const plan = planDropConnection(doc, 'src2', 'image', target, 'image');
+    expect(plan.blocked).toBeUndefined();
+    expect(plan.port?.key).toBe('source');
+    expect(plan.replaceEdgeId).toBe('e1');
+  });
+
+  it('多入端口不摘旧边', () => {
+    const target = node('img', 'image', { prompt: '海报' });
+    const doc = makeDoc(
+      [node('src1', 'image_source', { kind: 'image', assetId: 'a1' }), node('src2', 'image_source', { kind: 'image', assetId: 'a2' }), target],
+      [edge('e1', 'src1', 'img', 'image', 'references', 'reference_image')],
+    );
+    const plan = planDropConnection(doc, 'src2', 'image', target, 'image');
+    expect(plan.replaceEdgeId).toBeUndefined();
+    expect(plan.blocked).toBeUndefined();
+  });
+
+  it('目标节点没有能接这类素材的端口时，连线计划为空', () => {
+    const target = node('t', 'text');
+    const doc = makeDoc([node('src', 'image_source', { kind: 'image', assetId: 'a1' }), target], []);
+    const plan = planDropConnection(doc, 'src', 'image', target, 'image');
+    expect(plan.port).toBeUndefined();
+    expect(plan.blocked).toBeUndefined();
+  });
+
+  it('连线被判为非法时给出原因，不连这条边', () => {
+    // 防御网：源节点不在画布里时连线不成立，必须拦下来而不是默默连上。
+    const target = node('img', 'image', { prompt: '海报' });
+    const doc = makeDoc([target], []);
+    const plan = planDropConnection(doc, 'ghost', 'image', target, 'image');
+    expect(plan.blocked).toBeTruthy();
   });
 });
 

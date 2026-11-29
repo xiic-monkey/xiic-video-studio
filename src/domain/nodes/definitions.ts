@@ -40,6 +40,9 @@ function imageNode(): NodeDefinition<ImageNodeData> {
     inputs: [
       { key: 'prompt', label: '提示词', dataType: 'text', role: 'prompt' },
       { key: 'references', label: '参考图', dataType: 'image', role: 'reference_image', multi: true },
+      // 风格参考：后端网关没有 style_ref 分支，按 kind=image 兜底，
+      // 实际发出去就是又一张参考图。它和 references 的区别只在额度与排序，
+      // 不是一个独立的模型能力。
       { key: 'style', label: '风格参考', dataType: 'image', role: 'style_ref' },
     ],
     outputs: [{ key: 'image', label: '图片', dataType: 'image' }],
@@ -128,7 +131,7 @@ function audioNode(): NodeDefinition<AudioNodeData> {
     ],
     outputs: [{ key: 'audio', label: '音频', dataType: 'audio' }],
     fields: [
-      { key: 'text', label: '台词', type: 'textarea' },
+      { key: 'text', label: '台词', type: 'textarea', help: '连了上游文本节点时，以上游内容为准，这里不再叠加' },
       { key: 'voice', label: '音色', type: 'text', placeholder: 'alloy / 中文女声…' },
       { key: 'format', label: '格式', type: 'select', options: [
         { label: 'MP3', value: 'mp3' }, { label: 'WAV', value: 'wav' },
@@ -565,6 +568,19 @@ export function createNode(
   };
 }
 
+/**
+ * 视频节点当前模式真正接受的输入端口。
+ *
+ * 三种模式互斥，各管各的素材端口：
+ * - t2v：只有提示词；
+ * - firstLast：首帧 / 尾帧；
+ * - reference：参考图 / 参考视频 / 参考音频。
+ *
+ * 不可用的端口不是不画，而是画出来标成「变暗」：用户拖线过去时会得到
+ * 「当前节点模式不接受这个端口」的明确提示，而不是一句「拖拽失败」。
+ * 所以这里的过滤必须和 validateVideoMode 的判断口径一致——否则会出现
+ * 「端口亮着能连上，校验却报模式冲突，节点永远跑不了」的死路。
+ */
 export function visibleInputPorts(def: NodeDefinition<any>, node: BoardNode): PortDef[] {
   if (def.type !== 'video') return def.inputs;
   const mode = (node.data as unknown as VideoNodeData).mode;
@@ -574,9 +590,23 @@ export function visibleInputPorts(def: NodeDefinition<any>, node: BoardNode): Po
   if (mode === 'reference') {
     return def.inputs.filter((port) => !['start', 'end'].includes(port.key));
   }
-  return def.inputs.filter((port) => !['start', 'end', 'referenceVideo', 'referenceAudio'].includes(port.key));
+  // 文生视频：素材一律不给。参考图属于「全能参考」模式，混进来会让
+  // 模式名与实际请求对不上。
+  return def.inputs.filter((port) => !['start', 'end', 'references', 'referenceVideo', 'referenceAudio'].includes(port.key));
 }
 
+/**
+ * 连线的角色。
+ *
+ * 目标端口的 role 优先：连线角色表达的是「这条素材在这个端口上扮演什么」，
+ * 同一个源接到不同端口，角色就该不同（图片接首帧是 first_frame，
+ * 接参考图是 reference_image）。
+ *
+ * 副作用：因为总是取目标端口的 role，新建边的 role 必然等于目标端口的
+ * role，validate 里的 GRAPH_ROLE_MISMATCH 对新连线永远不会触发——它只对
+ * 历史数据或外部构造的边有意义。想让角色真正区分开，得改这里的优先级，
+ * 同时放宽 validate 的角色检查。
+ */
 export function edgeRoleFor(source: PortDef, target: PortDef): EdgeRole {
   return target.role ?? source.role ?? DEFAULT_ROLE[source.dataType] ?? 'reference_image';
 }

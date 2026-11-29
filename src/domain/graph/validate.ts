@@ -92,6 +92,8 @@ function validateEdge(doc: BoardDoc, item: BoardEdge): Issue[] {
     issues.push({ code: 'GRAPH_TYPE_MISMATCH', message: `${sourceLabel} 不能连接到 ${targetPort.label}`, severity: 'error', nodeId: target.id, portKey: targetPort.key });
   }
   if (targetPort.role && item.role !== targetPort.role) {
+    // 新建边的 role 由 edgeRoleFor 从目标端口推出，正常永远相等；
+    // 这里防的是历史数据或外部构造的边。
     issues.push({ code: 'GRAPH_ROLE_MISMATCH', message: `连线角色应为 ${targetPort.role}`, severity: 'error', nodeId: target.id, portKey: targetPort.key });
   }
   if (!targetPort.multi) {
@@ -124,6 +126,9 @@ function validateVideoMode(doc: BoardDoc, node: BoardNode): Issue[] {
   const hasReference = inbound.some((item) => ['references', 'referenceVideo', 'referenceAudio'].includes(item.targetPort));
   const mode = String(node.data.mode ?? 't2v');
   const issues: Issue[] = [];
+  // 端口可见性由 visibleInputPorts 管：当前模式不接受的端口拖线过去会被
+  // GRAPH_PORT_HIDDEN 拦下。下面的模式冲突检查是第二道防线，专门兜住
+  // 「模式切换前就连好的旧边」——那些边会被保留，但节点不该带着它们运行。
   if (mode === 'firstLast' && hasReference) {
     issues.push({ code: 'VIDEO_MODE_CONFLICT', message: '首尾帧模式与全能参考模式互斥，请断开参考连线或切换模式', severity: 'error', nodeId: node.id });
   }

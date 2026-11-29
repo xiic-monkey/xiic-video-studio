@@ -1,5 +1,8 @@
 import type { Edge, Node } from '@xyflow/react';
 import type { BoardDoc, BoardNode, EdgeRole } from '../domain/types';
+import { getNodeDefinition, visibleInputPorts } from '../domain/nodes/definitions';
+import { validateConnection } from '../domain/graph/validate';
+import type { NodeDefinition, PortDef } from '../domain/nodes/types';
 
 export interface StudioNodeData extends Record<string, unknown> {
   domain: BoardNode;
@@ -138,10 +141,34 @@ export function subscribeMeasured(listener: () => void): () => void {
   return () => measuredListeners.delete(listener);
 }
 
+/**
+ * 每个节点已接上的输入端口，按 board 对象缓存。
+ *
+ * 节点卡片各自扫一遍全部连线是 O(节点数 × 连线数)；board 一变所有卡片
+ * 都要重算。这里一次遍历按 target 建索引，之后每张卡片只查一次。
+ */
+let connectedPortsCache = new WeakMap<BoardDoc, Map<string, string>>();
+
+export function connectedPortsOf(doc: BoardDoc): Map<string, string> {
+  const cached = connectedPortsCache.get(doc);
+  if (cached) return cached;
+  const byTarget = new Map<string, string[]>();
+  for (const edge of Object.values(doc.edges)) {
+    const ports = byTarget.get(edge.target);
+    if (ports) ports.push(edge.targetPort);
+    else byTarget.set(edge.target, [edge.targetPort]);
+  }
+  const result = new Map<string, string>();
+  for (const [target, ports] of byTarget) result.set(target, ports.sort().join(','));
+  connectedPortsCache.set(doc, result);
+  return result;
+}
+
 /** 清空全部缓存。仅供测试在用例之间隔离状态。 */
 export function resetMappingCaches(): void {
   measuredCache.clear();
   shellCache.clear();
+  connectedPortsCache = new WeakMap();
   measuredBoardId = undefined;
   shellBoardId = undefined;
 }
@@ -191,6 +218,70 @@ export function toFlowEdges(doc: BoardDoc): Edge[] {
 
 export function danglingEdgeCount(doc: BoardDoc): number {
   return Object.values(doc.edges).filter((edge) => !doc.nodes[edge.source] || !doc.nodes[edge.target]).length;
+}
+
+/** 素材能接的输入端口，按优先级排（越小越优先）。 */
+const PORT_PRIORITY: Record<string, number> = {
+  references: 0, style: 1, start: 2, end: 3,
+  referenceVideo: 0, referenceAudio: 0,
+};
+
+/**
+ * 把素材拖到某个节点上时，自动接到它的哪个输入端口。
+ *
+ * 只在「当前模式接受的端口」里找：视频节点的参考端口随模式变化，
+ * 连到模式不接受的端口上，这条边画布自己就判为非法——用户看到的是
+ * 一个永远跑不了的节点，却不知道是哪一步错了。
+ */
+export function pickDropPort(
+  def: NodeDefinition<any> | undefined,
+  target: BoardNode,
+  kind: string,
+): PortDef | undefined {
+  if (!def) return undefined;
+  return visibleInputPorts(def, target)
+    .filter((item) => item.dataType === kind || (kind === 'image' && item.dataType === 'frame'))
+    .sort((left, right) => (PORT_PRIORITY[left.key] ?? 99) - (PORT_PRIORITY[right.key] ?? 99))[0];
+}
+
+export interface DropPlan {
+  /** 要连的端口。undefined 表示这个节点不接受这类素材。 */
+  port?: PortDef;
+  /** 连之前要摘掉的旧边（单入端口换源）。 */
+  replaceEdgeId?: string;
+  /** 连线会被画布判为非法时的原因。 */
+  blocked?: string;
+}
+
+/**
+ * 拖素材落到节点上的完整决策。
+ *
+ * 和手动拖线走同一套校验（类型、单入端口、模式冲突），差别只有一处：
+ * 校验时把「将被替换掉的那条旧边」排除在外——单入端口本来就允许换源，
+ * 不排除的话每次拖素材都会撞上「只能连接一个来源」。
+ */
+export function planDropConnection(
+  doc: BoardDoc,
+  sourceId: string,
+  sourcePortKey: string,
+  target: BoardNode,
+  kind: string,
+): DropPlan {
+  const def = getNodeDefinition(target.type);
+  const port = pickDropPort(def, target, kind);
+  if (!port) return {};
+  const existing = Object.values(doc.edges)
+    .find((edge) => edge.target === target.id && edge.targetPort === port.key);
+  const probe = existing
+    ? {
+      ...doc,
+      edges: Object.fromEntries(Object.entries(doc.edges).filter(([id]) => id !== existing.id)),
+    }
+    : doc;
+  const blocked = validateConnection(probe, sourceId, sourcePortKey, target.id, port.key)
+    .find((issue) => issue.severity === 'error');
+  if (blocked) return { port, blocked: blocked.message };
+  return { port, replaceEdgeId: existing && !port.multi ? existing.id : undefined };
 }
 
 export function edgeColor(role: string): string {

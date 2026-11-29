@@ -26,6 +26,8 @@ export interface RunRequestDraft {
   projectId: string;
   boardId: string;
   nodeId: string;
+  /** 来源节点类型：写进资产行，资产库按节点分组用。 */
+  nodeType?: string;
   entityId?: string;
   action?: string;
   capability: string;
@@ -223,7 +225,14 @@ export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps): Pr
     }
   }
 
-  const template0 = String(node.data.prompt ?? node.data.text ?? '');
+  // TTS 的「文本」端口就是最终朗读的内容：上游接上来时替换台词，而不是拼在
+  // 台词后面。拼在后面会把整段剧本、整份角色设定当成台词一起念出来——
+  // 图片 / 视频节点的「上游提示词 + 本地提示词」是刻意的，朗读文本不是。
+  const isTts = capability === 'audio.tts';
+  const upstreamSpeech = isTts ? String(variables.text ?? '').trim() : '';
+  const template0 = upstreamSpeech
+    ? (String(node.data.prompt ?? '').trim() ? String(node.data.prompt) : '{{text}}')
+    : String(node.data.prompt ?? node.data.text ?? '');
   const appendable = Object.keys(variables).filter(
     (key) => key !== 'system' && !(key === 'text' && variables.prompt),
   );
@@ -348,6 +357,7 @@ export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps): Pr
     projectId: doc.projectId,
     boardId: doc.id,
     nodeId,
+    nodeType: node.type,
     capability,
     providerId: resolved.providerId,
     model: resolved.modelId,

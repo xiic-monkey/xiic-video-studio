@@ -103,6 +103,25 @@ describe('prepareRun', () => {
     expect(outcome.request.promptSnapshot.text).toBe('氛围：压抑');
   });
 
+  it('朗读文本：上游接进「文本」端口时替换台词，不拼在后面', () => {
+    // 拼在后面会把整段剧本、整份角色设定当成台词一起念出来。
+    const doc = makeDoc(
+      [node('s', 'script', { body: '第一幕：雨夜街头。' }), node('a', 'audio', { text: '台词：你好啊。' })],
+      [edge('e1', 's', 'a', 'script', 'text', 'prompt')],
+    );
+    const outcome = prepareRun(doc, 'a', deps());
+    if (!outcome.ok) throw new Error(outcome.issues.map((issue) => issue.message).join('；'));
+    expect(outcome.request.params.text).toBe('第一幕：雨夜街头。');
+    expect(outcome.request.promptSnapshot.text).toBe('第一幕：雨夜街头。');
+  });
+
+  it('朗读文本：没有上游时用节点里的台词', () => {
+    const doc = makeDoc([node('a', 'audio', { text: '台词：你好啊。' })], []);
+    const outcome = prepareRun(doc, 'a', deps());
+    if (!outcome.ok) throw new Error(outcome.issues.map((issue) => issue.message).join('；'));
+    expect(outcome.request.params.text).toBe('台词：你好啊。');
+  });
+
   it('routes media inputs with the edge role and flips the capability to edit', () => {
     const doc = makeDoc(
       [node('a', 'image'), node('i', 'image', { prompt: '换成红衣' })],

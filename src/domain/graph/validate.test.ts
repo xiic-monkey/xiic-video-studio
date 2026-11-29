@@ -51,6 +51,15 @@ describe('validateBoard', () => {
     expectError(validateBoard(doc, ctx), 'PARAM_FRAME_REQUIRED');
   });
 
+  it('文生视频模式不接受参考图：端口不可见，连上就是非法边', () => {
+    const doc = makeDoc(
+      [node('img', 'image', { prompt: 'ref' }), videoNode('vid', { mode: 't2v', prompt: 'go' })],
+      [edge('e1', 'img', 'vid', 'image', 'references', 'reference_image')],
+    );
+    // 端口可见性与模式校验必须同一口径，否则会出现「能连上但跑不了」的死路。
+    expectError(validateBoard(doc, ctx), 'GRAPH_PORT_HIDDEN');
+  });
+
   it('reports cycles', () => {
     const doc = makeDoc([node('a', 'text'), node('b', 'text')], [edge('ab', 'a', 'b'), edge('ba', 'b', 'a')]);
     expectError(validateBoard(doc, ctx), 'GRAPH_CYCLE');

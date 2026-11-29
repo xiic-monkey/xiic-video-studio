@@ -18,7 +18,7 @@ import { importClipboardImage, importImageBytes, importMediaPaths, isTauri, type
 import { hasImageInDataTransfer, imageBytesFromDataTransfer, toBase64 } from '../media/clipboardImage';
 import { useAssetStore } from '../stores/assetStore';
 import { useStudioStore } from '../stores/studioStore';
-import { danglingEdgeCount, nodeColor, recordMeasured, subscribeMeasured, toFlowEdges, toFlowNodes } from './mapping';
+import { danglingEdgeCount, nodeColor, planDropConnection, recordMeasured, subscribeMeasured, toFlowEdges, toFlowNodes } from './mapping';
 import * as clipboard from './clipboard';
 
 /**
@@ -34,12 +34,6 @@ const NODE_GROUPS = [
   { id: 'source', label: '素材', types: ['image_source', 'video_source', 'audio_source', 'text_source'] },
   { id: 'assist', label: '辅助', types: ['note', 'group'] },
 ] as const;
-
-/** 素材能接的输入端口，按优先级排（越小越优先）。 */
-const PORT_PRIORITY: Record<string, number> = {
-  references: 0, style: 1, start: 2, end: 3,
-  referenceVideo: 0, referenceAudio: 0,
-};
 
 /**
  * 文件扩展名 → 素材类型。
@@ -258,32 +252,36 @@ function CanvasInner() {
       }
       // 落在别的节点上：把新节点接到它同类型的输入端口（参考图 / 参考视频 / 参考音频）。
       if (target && sourcePort) {
-        const def = getNodeDefinition(target.type);
-        const port = def?.inputs
-          .filter((item) => item.dataType === kind || (kind === 'image' && item.dataType === 'frame'))
-          .sort((left, right) => {
-            const leftIndex = PORT_PRIORITY[left.key] ?? 99;
-            const rightIndex = PORT_PRIORITY[right.key] ?? 99;
-            return leftIndex - rightIndex;
-          })[0];
-        if (port) {
-          const existing = Object.values(useBoardStore.getState().board?.edges ?? {})
-            .find((edge) => edge.target === target.id && edge.targetPort === port.key);
+        const board = useBoardStore.getState().board;
+        const plan = board
+          ? planDropConnection(board, node.id, sourcePort.key, target, kind)
+          : {};
+        if (plan.blocked) {
+          // 和手动拖线走同一套校验：不能让拖放出一条画布自己都判为非法的边。
+          store.notify(plan.blocked);
+          current.select(node.id);
+          return;
+        }
+        if (plan.port) {
           // 单入端口已有连线时先摘掉旧的，避免两个素材互相顶掉。
-          if (existing && !port.multi) {
-            useBoardStore.getState().apply({ type: 'disconnect', edgeId: existing.id });
+          if (plan.replaceEdgeId) {
+            useBoardStore.getState().apply({ type: 'disconnect', edgeId: plan.replaceEdgeId });
           }
           useBoardStore.getState().apply({
             type: 'connect',
-            edge: makeEdge(node.id, sourcePort.key, target.id, port.key, edgeRoleFor(sourcePort, port)),
+            edge: makeEdge(node.id, sourcePort.key, target.id, plan.port.key, edgeRoleFor(sourcePort, plan.port)),
           });
           current.select(node.id);
           return;
         }
       }
-      // 落在空白处：只新建一个素材节点。
+      // 落在空白处（或落在不接受这类素材的节点上）：只新建一个素材节点。
       current.select(node.id);
-      if (index === 0) store.notify('已添加素材节点：把它连到下游的参考端口', 'success');
+      if (index === 0) {
+        store.notify(target
+          ? '该节点在当前模式下不接受这类素材：已添加素材节点，请手动连到合适的端口'
+          : '已添加素材节点：把它连到下游的参考端口', 'success');
+      }
     });
   }, [screenToFlowPosition]);
 
@@ -662,13 +660,29 @@ export function CanvasView() {
  * 于是小地图算不出包围盒。这里订阅内部 store，把尺寸同步到
  * `mapping.ts` 的缓存，`toFlowNodes` 下次构建 userNode 时带上 `measured`。
  */
+interface MeasuredSize {
+  id: string;
+  width?: number;
+  height?: number;
+}
+
+/** useStore 默认按 Object.is 比较；selector 每次都造新数组，必须自己按值比。 */
+function sameSizes(a: MeasuredSize[], b: MeasuredSize[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].id !== b[i].id || a[i].width !== b[i].width || a[i].height !== b[i].height) return false;
+  }
+  return true;
+}
+
 function MeasuredSync() {
-  const sizes = useStore((s) =>
-    Array.from(s.nodeLookup.values()).map((n) => ({
+  const sizes = useStore(
+    (s) => Array.from(s.nodeLookup.values()).map((n): MeasuredSize => ({
       id: n.id,
       width: n.measured?.width,
       height: n.measured?.height,
     })),
+    sameSizes,
   );
   useEffect(() => {
     for (const size of sizes) {
