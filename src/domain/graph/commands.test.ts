@@ -48,3 +48,59 @@ describe('applyGraphCommand', () => {
     expect(next.nodes.a.id).toBe('a');
   });
 });
+
+/**
+ * 嵌套分组：React Flow 里子节点的 position 是相对父节点的。
+ * group / ungroup / removeNode 必须保留节点的**绝对**位置，否则一嵌套就跳到原点。
+ */
+describe('嵌套分组保持绝对位置', () => {
+  // G 顶层 (100,100)；R 是 G 的子节点，局部 (10,20) → 绝对 (110,120)
+  // C 是 R 的子节点，局部 (5,5) → 绝对 (115,125)
+  function nestedChain() {
+    const base = makeDoc([
+      { ...node('G', 'group'), position: { x: 100, y: 100 } },
+      { ...node('R', 'group'), position: { x: 10, y: 20 } },
+      { ...node('C', 'note'), position: { x: 5, y: 5 } },
+    ], []);
+    return {
+      ...base,
+      nodes: {
+        ...base.nodes,
+        R: { ...base.nodes.R, parentId: 'G' },
+        C: { ...base.nodes.C, parentId: 'R' },
+      },
+    };
+  }
+
+  it('删除嵌套的组时，被提升的子节点留在原来的绝对位置', () => {
+    const next = applyGraphCommand(nestedChain(), { type: 'removeNode', nodeId: 'R' });
+    expect(next.nodes.C.parentId).toBeUndefined();
+    // 曾经的错误实现只加 R 的局部坐标，得到 (15,25)，节点直接跳到原点。
+    expect(next.nodes.C.position).toEqual({ x: 115, y: 125 });
+  });
+
+  it('解散嵌套的组时，被提升的子节点留在原来的绝对位置', () => {
+    const next = applyGraphCommand(nestedChain(), { type: 'ungroup', groupId: 'R' });
+    expect(next.nodes.C.parentId).toBeUndefined();
+    expect(next.nodes.C.position).toEqual({ x: 115, y: 125 });
+  });
+
+  it('把已有父节点的子节点重新分组时，所有节点留在原来的绝对位置', () => {
+    // A 是 G 的子节点，局部 (10,20) → 绝对 (110,120)；B 顶层 (300,300)
+    const base = makeDoc([
+      { ...node('G', 'group'), position: { x: 100, y: 100 } },
+      { ...node('A', 'note'), position: { x: 10, y: 20 } },
+      { ...node('B', 'note'), position: { x: 300, y: 300 } },
+    ], []);
+    const doc = { ...base, nodes: { ...base.nodes, A: { ...base.nodes.A, parentId: 'G' } } };
+
+    const next = applyGraphCommand(doc, { type: 'group', groupId: 'N', childIds: ['A', 'B'], label: '新组' });
+    // 新组是顶层节点，坐标从两个子节点的绝对位置算出来：(110-24, 120-64) = (86,56)
+    expect(next.nodes.N.position).toEqual({ x: 86, y: 56 });
+    expect(next.nodes.A.position).toEqual({ x: 24, y: 64 });
+    expect(next.nodes.B.position).toEqual({ x: 214, y: 244 });
+    // 换算回绝对位置，二者都不能动。
+    expect({ x: next.nodes.N.position.x + next.nodes.A.position.x, y: next.nodes.N.position.y + next.nodes.A.position.y }).toEqual({ x: 110, y: 120 });
+    expect({ x: next.nodes.N.position.x + next.nodes.B.position.x, y: next.nodes.N.position.y + next.nodes.B.position.y }).toEqual({ x: 300, y: 300 });
+  });
+});

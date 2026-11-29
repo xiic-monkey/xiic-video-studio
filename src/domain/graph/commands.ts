@@ -20,6 +20,30 @@ function stamp(doc: BoardDoc): BoardDoc {
   return { ...doc, updatedAt: new Date().toISOString() };
 }
 
+/**
+ * 节点的绝对坐标。
+ *
+ * React Flow 里带 parentId 的节点，position 是相对父节点的。
+ * group / ungroup / removeNode 都要把节点挪到不同的父节点下，
+ * 只有按绝对坐标重算，视觉位置才不会在重挂载时跳掉。
+ */
+export function absolutePosition(doc: BoardDoc, nodeId: string): { x: number; y: number } {
+  let x = 0;
+  let y = 0;
+  let id: string | undefined = nodeId;
+  // 磁盘上的旧数据可能带出环的 parentId，防一手死循环。
+  const seen = new Set<string>();
+  while (id && !seen.has(id)) {
+    seen.add(id);
+    const node: BoardNode | undefined = doc.nodes[id];
+    if (!node) break;
+    x += node.position.x;
+    y += node.position.y;
+    id = node.parentId;
+  }
+  return { x, y };
+}
+
 export function applyGraphCommand(doc: BoardDoc, command: GraphCommand): BoardDoc {
   switch (command.type) {
     case 'addNode':
@@ -34,12 +58,15 @@ export function applyGraphCommand(doc: BoardDoc, command: GraphCommand): BoardDo
       const removed = nodes[command.nodeId];
       delete nodes[command.nodeId];
       if (removed) {
+        // 被删节点自己可能也在某个组里，它的 position 是局部坐标，
+        // 提升上来的子节点要加上它的绝对坐标才不会跳位。
+        const removedPos = absolutePosition(doc, command.nodeId);
         for (const child of Object.values(nodes)) {
           if (child.parentId !== command.nodeId) continue;
           nodes[child.id] = {
             ...child,
             parentId: undefined,
-            position: { x: child.position.x + removed.position.x, y: child.position.y + removed.position.y },
+            position: { x: child.position.x + removedPos.x, y: child.position.y + removedPos.y },
           };
         }
       }
@@ -83,10 +110,13 @@ export function applyGraphCommand(doc: BoardDoc, command: GraphCommand): BoardDo
       const children = command.childIds.map((id) => doc.nodes[id]).filter(Boolean);
       if (!children.length) return doc;
       const sizeOf = (child: BoardNode) => command.sizes?.[child.id] ?? { width: 300, height: 220 };
-      const minX = Math.min(...children.map((child) => child.position.x)) - 24;
-      const minY = Math.min(...children.map((child) => child.position.y)) - 64;
-      const maxX = Math.max(...children.map((child) => child.position.x + sizeOf(child).width));
-      const maxY = Math.max(...children.map((child) => child.position.y + sizeOf(child).height));
+      // 待分组的节点可能原本就在别的组里，position 是局部坐标。
+      // 用绝对坐标算包围盒，新组又是顶层的，换算回来才不会把节点拽走。
+      const positions = children.map((child) => absolutePosition(doc, child.id));
+      const minX = Math.min(...positions.map((position) => position.x)) - 24;
+      const minY = Math.min(...positions.map((position) => position.y)) - 64;
+      const maxX = Math.max(...positions.map((position, index) => position.x + sizeOf(children[index]).width));
+      const maxY = Math.max(...positions.map((position, index) => position.y + sizeOf(children[index]).height));
       const group: BoardNode = {
         id: command.groupId, type: 'group', typeVersion: 1,
         position: { x: minX, y: minY },
@@ -95,18 +125,21 @@ export function applyGraphCommand(doc: BoardDoc, command: GraphCommand): BoardDo
         data: { label: command.label, collapsed: false },
       };
       const nodes = { ...doc.nodes, [command.groupId]: group };
-      for (const child of children) {
+      children.forEach((child, index) => {
         nodes[child.id] = {
           ...child,
           parentId: command.groupId,
-          position: { x: child.position.x - minX, y: child.position.y - minY },
+          position: { x: positions[index].x - minX, y: positions[index].y - minY },
         };
-      }
+      });
       return stamp({ ...doc, nodes });
     }
     case 'ungroup': {
       const group = doc.nodes[command.groupId];
       if (!group) return doc;
+      // 组本身可能嵌在别的组里，group.position 是局部坐标。
+      // 提升上来的子节点要加上它的绝对坐标。
+      const groupPos = absolutePosition(doc, command.groupId);
       const nodes = { ...doc.nodes };
       delete nodes[command.groupId];
       for (const child of Object.values(nodes)) {
@@ -114,7 +147,7 @@ export function applyGraphCommand(doc: BoardDoc, command: GraphCommand): BoardDo
         nodes[child.id] = {
           ...child,
           parentId: undefined,
-          position: { x: child.position.x + group.position.x, y: child.position.y + group.position.y },
+          position: { x: child.position.x + groupPos.x, y: child.position.y + groupPos.y },
         };
       }
       return stamp({ ...doc, nodes });

@@ -42,4 +42,22 @@ describe('canvas clipboard', () => {
     expect(copyNodes(doc, ['ghost'])).toBe(0);
     expect(pasteNodes(doc)).toBeUndefined();
   });
+
+  /**
+   * 粘贴出来的节点是顶层的，但复制时它可能是某个组的子节点，position 是局部坐标。
+   * 直接沿用局部坐标会让它跳到原点附近。
+   */
+  it('粘贴组内节点时按绝对位置落点', () => {
+    const base = makeDoc([
+      { ...node('G', 'group'), position: { x: 100, y: 100 } },
+      { ...node('A', 'image'), position: { x: 10, y: 20 } },
+    ], []);
+    const doc = { ...base, nodes: { ...base.nodes, A: { ...base.nodes.A, parentId: 'G' } } };
+
+    copyNodes(doc, ['A']);
+    const pasted = pasteNodes(doc)![0];
+    expect(pasted.parentId).toBeUndefined();
+    // A 原来绝对坐标是 (110,120)，粘贴右移 40 后应是 (150,160)。
+    expect(pasted.position).toEqual({ x: 150, y: 160 });
+  });
 });

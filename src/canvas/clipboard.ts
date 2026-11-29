@@ -1,4 +1,5 @@
 import { newId } from '../domain/ids';
+import { absolutePosition } from '../domain/graph/commands';
 import type { BoardDoc, BoardNode } from '../domain/types';
 
 /**
@@ -20,7 +21,10 @@ let current: Clipboard | undefined;
 export function copyNodes(doc: BoardDoc, ids: string[]): number {
   const nodes = ids
     .map((id) => doc.nodes[id])
-    .filter((node): node is BoardNode => Boolean(node));
+    .filter((node): node is BoardNode => Boolean(node))
+    // 粘贴出来的是顶层节点，复制时就把它在组内的局部坐标换算成绝对坐标，
+    // 否则粘贴后节点会跳到原点附近。
+    .map((node) => ({ ...node, position: absolutePosition(doc, node.id), parentId: undefined }));
   if (!nodes.length) {
     current = undefined;
     return 0;
@@ -41,7 +45,6 @@ export function pasteNodes(doc: BoardDoc): BoardNode[] | undefined {
     ...node,
     id: newId('node'),
     position: { x: node.position.x + 40 + index * 24, y: node.position.y + 40 + index * 24 },
-    parentId: undefined,
   }));
 }
 
