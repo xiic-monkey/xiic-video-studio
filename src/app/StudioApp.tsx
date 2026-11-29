@@ -94,6 +94,18 @@ export function StudioApp() {
     };
   }, []);
 
+  // 事件可能丢失（例如本地超时先判失败），运行期间定期对齐服务端状态，
+  // 避免候选列表一直停在“排队中”。
+  useEffect(() => {
+    if (!activeRuns) return;
+    const refresh = () => {
+      if (!document.hidden) void useRunStore.getState().refresh();
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 3000);
+    return () => window.clearInterval(timer);
+  }, [activeRuns]);
+
   // 关窗前先落库，避免最后 700ms 的改动随窗口一起消失。
   useFlushOnClose();
 

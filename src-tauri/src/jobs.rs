@@ -61,12 +61,7 @@ pub fn attach_task(
             rusqlite::params![job_id, run.id, request.provider_id, request.capability, task_id, payload, chrono::Utc::now().to_rfc3339()],
         );
     }
-    if let Ok(updated) = runs::mark_running(state, &run.id) {
-        let _ = app.emit(
-            "run/updated",
-            &runs::RunUpdatedEvent { run: updated, assets: Vec::new() },
-        );
-    }
+    runs::begin_run(app, state, &run.id);
     let _ = app.emit("job/updated", json!({ "id": job_id, "status": "submitted", "attempts": 0 }));
     let app = app.clone();
     let db_path = runs::db_path(state).unwrap_or_default();

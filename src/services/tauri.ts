@@ -62,6 +62,17 @@ export async function deleteProjectAsset(projectId: string, assetId: string): Pr
   await invoke('delete_project_asset', { projectId, assetId });
 }
 
+/**
+ * 彻底删除素材：解除关联、删库行并清掉磁盘文件。
+ *
+ * 后端会做引用检查：被其他项目共用或被画布 / 运行记录 / 制作数据引用时
+ * 抛错并说明引用数量，前端直接把错误展示给用户。
+ */
+export async function destroyAsset(projectId: string, assetId: string): Promise<void> {
+  if (!isTauri()) throw new Error('彻底删除只能在桌面应用中运行');
+  await invoke('destroy_asset', { projectId, assetId });
+}
+
 export async function listProviderProfiles(): Promise<ProviderProfile[]> {
   if (!isTauri()) return [];
   return invoke<ProviderProfile[]>('list_provider_profiles');
@@ -116,6 +127,25 @@ export async function testProviderProfile(providerId: string): Promise<ProviderT
   return invoke<ProviderTestResult>('test_provider_profile', { providerId });
 }
 
+/** 供应商返回的一个模型条目。 */
+export interface ProviderModelEntry {
+  id: string;
+  displayName?: string;
+}
+
+/** 拉取模型列表的结果。 */
+export interface ProviderModelsResult {
+  models: ProviderModelEntry[];
+  /** 实际用通的请求风格：openai / anthropic / gemini。 */
+  style: string;
+}
+
+/** 向供应商要一份模型列表。 */
+export async function fetchProviderModels(providerId: string): Promise<ProviderModelsResult> {
+  if (!isTauri()) return { models: [], style: 'openai' };
+  return invoke<ProviderModelsResult>('fetch_provider_models', { providerId });
+}
+
 export interface AssetHostConfig {
   schemaVersion: 1;
   strategy: 'dataUrl' | 's3';
@@ -150,6 +180,8 @@ export interface StartRunInput {
   projectId: string;
   boardId: string;
   nodeId: string;
+  /** 来源节点类型：后端写进资产 provenance，资产库按节点分组用。 */
+  nodeType?: string;
   entityId?: string;
   action?: string;
   capability: string;
@@ -452,9 +484,10 @@ export async function splitSheet(
   layout: 'landscape' | 'portrait',
   nodeId: string,
   projectId: string,
+  nodeType?: string,
 ): Promise<Array<{ view: string; label: string; assetId: string; mime: string; path: string }>> {
   if (!isTauri()) return [];
-  return invoke('split_sheet', { assetId, layout, nodeId, projectId });
+  return invoke('split_sheet', { assetId, layout, nodeId, projectId, nodeType: nodeType ?? null });
 }
 
 /** 保存好的蒙版资产：白=重绘区域，尺寸与源图一致。 */
@@ -472,9 +505,10 @@ export async function saveMask(
   sourceAssetId: string,
   nodeId: string,
   projectId: string,
+  nodeType?: string,
 ): Promise<MaskAsset> {
   if (!isTauri()) throw new Error('保存蒙版只能在桌面应用中运行');
-  return invoke('save_mask', { maskDataUrl, sourceAssetId, nodeId, projectId });
+  return invoke('save_mask', { maskDataUrl, sourceAssetId, nodeId, projectId, nodeType: nodeType ?? null });
 }
 
 export async function assetUrl(projectId: string, assetId: string): Promise<string> {

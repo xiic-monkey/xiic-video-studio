@@ -1,7 +1,7 @@
 import { sha256Json } from '../hash';
 import { getNodeDefinition } from '../nodes/definitions';
 import { sourceFingerprint } from './output';
-import type { BoardDoc, RunRecord, StyleGuide } from '../types';
+import type { BoardDoc, BoardNode, RunRecord, StyleGuide } from '../types';
 
 export interface NodeRuntimeConfig {
   providerId?: string;
@@ -43,6 +43,12 @@ export function selectedAssetOf(run: RunRecord | undefined): string | undefined 
   return run?.selectedAssetId ?? run?.outputAssetIds[0];
 }
 
+/** 参与缓存键的 node.data 字段；临时 UI 字段与剧本输出字段不计入。 */
+export function cacheNodeData(node: BoardNode): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(node.data).filter(([key]) =>
+    !EXCLUDED_NODE_KEYS.has(key) && !(node.type === 'script' && SCRIPT_OUTPUT_KEYS.has(key))));
+}
+
 export function computeCacheKey(doc: BoardDoc, nodeId: string, ctx: CacheContext): string {
   const node = doc.nodes[nodeId];
   if (!node) return 'missing-node';
@@ -52,8 +58,7 @@ export function computeCacheKey(doc: BoardDoc, nodeId: string, ctx: CacheContext
     .sort((left, right) => left.targetPort.localeCompare(right.targetPort) || left.id.localeCompare(right.id));
   const inputHashes = inbound.map((item) =>
     `${item.targetPort}:${sourceFingerprint(doc.nodes[item.source], item.sourcePort, ctx.runs)}`);
-  const nodeData = Object.fromEntries(Object.entries(node.data).filter(([key]) =>
-    !EXCLUDED_NODE_KEYS.has(key) && !(node.type === 'script' && SCRIPT_OUTPUT_KEYS.has(key))));
+  const nodeData = cacheNodeData(node);
   const runtime = ctx.runtime[nodeId] ?? { params: {} };
   return sha256Json({
     nodeType: node.type,

@@ -53,6 +53,9 @@ pub struct StartRunRequest {
     pub project_id: String,
     pub board_id: String,
     pub node_id: String,
+    /// 产资产归属的节点类型（三视图 / 九宫格等），写进 provenance 供资产库分组。
+    #[serde(default)]
+    pub node_type: Option<String>,
     /// Optional production entity association. When present, the backend verifies
     /// that the entity belongs to the same project before creating the run.
     #[serde(default)]
@@ -87,6 +90,9 @@ pub struct RunRecord {
     pub project_id: String,
     pub board_id: String,
     pub node_id: String,
+    /// 来源节点类型：资产库按节点分组时显示用。旧数据缺省为 None。
+    #[serde(default)]
+    pub node_type: Option<String>,
     pub entity_id: Option<String>,
     pub action: String,
     pub cache_key: String,
@@ -128,6 +134,7 @@ pub fn create_run(state: &AppState, request: &StartRunRequest) -> Result<RunReco
         project_id: request.project_id.clone(),
         board_id: request.board_id.clone(),
         node_id: request.node_id.clone(),
+        node_type: request.node_type.clone(),
         entity_id: request.entity_id.clone(),
         action: request.action.clone().unwrap_or_else(|| "generate".to_string()),
         cache_key: request.cache_key.clone(),
@@ -250,6 +257,19 @@ pub fn mark_running(state: &AppState, run_id: &str) -> Result<RunRecord, String>
     Ok(run)
 }
 
+/// 开始执行时把运行标记成 running 并通知界面。
+///
+/// 同步生成没有 job 行，若不在这里改状态，整个生成过程（可能几分钟）
+/// 都会停在 queued，界面一直显示“排队中”，看起来像卡死。
+pub(crate) fn begin_run(app: &AppHandle, state: &AppState, run_id: &str) {
+    if let Ok(updated) = mark_running(state, run_id) {
+        let _ = app.emit(
+            "run/updated",
+            &RunUpdatedEvent { run: updated, assets: Vec::new() },
+        );
+    }
+}
+
 pub fn finish_cached(
     state: &AppState,
     request: &StartRunRequest,
@@ -357,6 +377,8 @@ pub async fn execute_run(
     request: StartRunRequest,
     candidates: Vec<gateway::Candidate>,
 ) {
+    // 同步生图可能跑几分钟：一开始就标成 running，界面显示“生成中”而不是“排队中”。
+    begin_run(&app, &state, &run.id);
     let host = crate::asset_host_internal(&state).unwrap_or_default();
     let client = match crate::http_client() {
         Ok(client) => client,
@@ -614,6 +636,7 @@ async fn store_outputs(
         let provenance = json!({
             "projectId": run.project_id,
             "nodeId": run.node_id,
+            "nodeType": run.node_type,
             "runId": run.id,
             "providerId": run.provider_id,
             "model": run.model,
@@ -1063,6 +1086,7 @@ mod tests {
             project_id: "project_1".to_string(),
             board_id: "board_1".to_string(),
             node_id: "node_1".to_string(),
+            node_type: Some("character".to_string()),
             entity_id: None,
             action: None,
             capability: "text.chat".to_string(),

@@ -3,7 +3,7 @@ use keyring::Entry;
 use reqwest::Client;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
-use std::{fs, io::Read, path::PathBuf, sync::Mutex, time::Duration};
+use std::{fs, io::Read, path::{Path, PathBuf}, sync::Mutex, time::Duration};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -73,7 +73,8 @@ pub(crate) struct AppState {
 pub(crate) fn http_client() -> Result<Client, String> {
     Client::builder()
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(180))
+        // 生图等上游任务可能跑几分钟，超时太短会让本地先判失败、界面卡在“排队中”。
+        .timeout(Duration::from_secs(600))
         .build()
         .map_err(|error| format!("Could not create HTTP client: {error}"))
 }
@@ -498,6 +499,102 @@ fn delete_project_asset(
     delete_project_asset_data(&mut connection, &project_id, &asset_id)
 }
 
+/// 统计素材被多少条记录「内容引用」（画布节点、运行、任务、制作数据）。
+///
+/// asset_id 是十六进制哈希，不含 LIKE 通配符，直接拼模式是安全的。
+fn count_asset_references(connection: &Connection, asset_id: &str) -> Result<i64, String> {
+    let pattern = format!("%{asset_id}%");
+    let mut total = 0i64;
+    for (table, column) in [
+        ("boards", "payload"),
+        ("runs", "payload"),
+        ("jobs", "payload"),
+        ("project_entities", "payload"),
+        ("media_tasks", "payload"),
+        ("production_changes", "payload"),
+        ("media_exports", "payload"),
+        ("breakdown_drafts", "payload"),
+    ] {
+        let sql = format!("SELECT COUNT(*) FROM {table} WHERE {column} LIKE ?1");
+        total += connection
+            .query_row(&sql, [&pattern], |row| row.get::<_, i64>(0))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(total)
+}
+
+/// 彻底删除一个素材：解除关联、删库行并清掉磁盘上的 CAS 文件。
+///
+/// 仅当素材没有被其他项目共用、也没有被画布 / 运行记录 / 制作数据引用时才允许；
+/// 有引用时拒绝并给出数量，用户先解除引用再来删。
+#[tauri::command]
+fn destroy_asset(
+    project_id: String,
+    asset_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let path = state
+        .db_path
+        .lock()
+        .map_err(|_| "db lock".to_string())?
+        .clone();
+    let mut connection = db::open(&path)?;
+    destroy_asset_data(&mut connection, &state.data_dir, &project_id, &asset_id)
+}
+
+fn destroy_asset_data(
+    connection: &mut Connection,
+    data_dir: &Path,
+    project_id: &str,
+    asset_id: &str,
+) -> Result<(), String> {
+    let payload: String = connection
+        .query_row("SELECT payload FROM assets WHERE id=?1", [asset_id], |row| row.get(0))
+        .map_err(|_| "素材不存在".to_string())?;
+    let asset: assets::AssetRef =
+        serde_json::from_str(&payload).map_err(|error| error.to_string())?;
+
+    let shared: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM project_assets WHERE asset_id=?1 AND project_id<>?2",
+            params![asset_id, project_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if shared > 0 {
+        return Err(format!("素材被其他 {shared} 个项目共用，请先在对应项目里移除关联"));
+    }
+    let references = count_asset_references(connection, asset_id)?;
+    if references > 0 {
+        return Err(format!("素材被 {references} 处画布节点 / 运行记录 / 制作数据引用，请先解除引用再删除"));
+    }
+
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| error.to_string())?;
+    transaction
+        .execute(
+            "DELETE FROM project_assets WHERE project_id=?1 AND asset_id=?2",
+            params![project_id, asset_id],
+        )
+        .map_err(|error| error.to_string())?;
+    transaction
+        .execute("DELETE FROM asset_origins WHERE asset_id=?1", params![asset_id])
+        .map_err(|error| error.to_string())?;
+    transaction
+        .execute("DELETE FROM assets WHERE id=?1", params![asset_id])
+        .map_err(|error| error.to_string())?;
+    transaction.commit().map_err(|error| error.to_string())?;
+
+    // 库行删干净后再清磁盘；文件清理失败只降级为残留，不影响删除结果。
+    for relative in [Some(asset.path.clone()), asset.thumb_path.clone(), asset.proxy_path.clone()].into_iter().flatten() {
+        if let Ok(absolute) = assets::absolute_path(data_dir, &relative) {
+            let _ = fs::remove_file(absolute);
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn list_provider_profiles(state: State<'_, AppState>) -> Result<Vec<Value>, String> {
     let path = state
@@ -801,6 +898,224 @@ pub(crate) fn test_key_refs(profile: &gateway::ProviderProfile, provider_id: &st
         refs.push(legacy);
     }
     refs
+}
+
+/// 供应商返回的一个模型。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderModelEntry {
+    id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_name: Option<String>,
+}
+
+/// 拉取模型列表的结果。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderModelsResult {
+    models: Vec<ProviderModelEntry>,
+    /// 实际用通的请求风格：openai / anthropic / gemini。
+    style: String,
+}
+
+/// 拉模型列表的请求风格。
+#[derive(Clone, Copy)]
+enum ModelListStyle {
+    /// OpenAI 兼容：GET {base}/v1/models，Bearer。
+    OpenAi,
+    /// Anthropic Messages：GET {base}/v1/models，x-api-key。
+    Anthropic,
+    /// Google Gemini：GET {base}/v1beta/models，x-goog-api-key。
+    Gemini,
+}
+
+impl ModelListStyle {
+    fn name(self) -> &'static str {
+        match self {
+            ModelListStyle::OpenAi => "openai",
+            ModelListStyle::Anthropic => "anthropic",
+            ModelListStyle::Gemini => "gemini",
+        }
+    }
+}
+
+/// 解析 OpenAI / Anthropic 风格的模型列表：{"data":[{"id":"..."}]}。
+fn parse_openai_models(payload: &Value) -> Vec<ProviderModelEntry> {
+    let items = payload
+        .get("data")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut models: Vec<ProviderModelEntry> = Vec::new();
+    for item in items {
+        let Some(id) = item.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let id = id.trim();
+        if id.is_empty() || models.iter().any(|entry| entry.id == id) {
+            continue;
+        }
+        // OpenAI 有些响应带 name（展示名），有些只有 id；只有 id 时用 id 兜底。
+        let display = item
+            .get("display_name")
+            .or_else(|| item.get("name"))
+            .and_then(Value::as_str)
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty() && value != id);
+        models.push(ProviderModelEntry {
+            id: id.to_string(),
+            display_name: display,
+        });
+    }
+    models
+}
+
+/// 解析 Gemini 风格的模型列表：{"models":[{"name":"models/gemini-..."}]}。
+///
+/// 只会做嵌入的模型（embedding）不能用来生成内容，这里过滤掉，
+/// 否则用户会绑上一个永远跑不起来的模型。
+fn parse_gemini_models(payload: &Value) -> Vec<ProviderModelEntry> {
+    let items = payload
+        .get("models")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut models: Vec<ProviderModelEntry> = Vec::new();
+    for item in items {
+        let Some(name) = item.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let id = name.trim().strip_prefix("models/").unwrap_or(name.trim());
+        if id.is_empty() || models.iter().any(|entry| entry.id == id) {
+            continue;
+        }
+        if let Some(methods) = item.get("supportedGenerationMethods").and_then(Value::as_array) {
+            let generative = methods.iter().filter_map(Value::as_str).any(|method| {
+                method == "generateContent" || method == "predict" || method == "bidiGenerateContent"
+            });
+            if !generative {
+                continue;
+            }
+        }
+        let display = item
+            .get("displayName")
+            .and_then(Value::as_str)
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty() && value != id);
+        models.push(ProviderModelEntry {
+            id: id.to_string(),
+            display_name: display,
+        });
+    }
+    models
+}
+
+/// 按一种风格去拉模型列表。
+async fn fetch_models_for_style(
+    client: &Client,
+    base: &str,
+    key: &str,
+    style: ModelListStyle,
+) -> Result<Vec<ProviderModelEntry>, String> {
+    let response = match style {
+        ModelListStyle::Gemini => {
+            client
+                .get(format!("{base}/v1beta/models"))
+                .header("x-goog-api-key", key)
+                .send()
+                .await
+                .map_err(|error| gateway::redact_secret(&error.to_string(), key))?
+        }
+        ModelListStyle::Anthropic => {
+            client
+                .get(format!("{base}/v1/models"))
+                .header("x-api-key", key)
+                .header("anthropic-version", "2023-06-01")
+                .send()
+                .await
+                .map_err(|error| gateway::redact_secret(&error.to_string(), key))?
+        }
+        ModelListStyle::OpenAi => {
+            let url = if base.ends_with("/v1") {
+                format!("{base}/models")
+            } else {
+                format!("{base}/v1/models")
+            };
+            client
+                .get(url)
+                .bearer_auth(key)
+                .send()
+                .await
+                .map_err(|error| gateway::redact_secret(&error.to_string(), key))?
+        }
+    };
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let detail = gateway::redact_secret(body.trim(), key);
+        let detail = if detail.is_empty() {
+            String::new()
+        } else {
+            format!("：{}", detail.chars().take(300).collect::<String>())
+        };
+        return Err(format!("HTTP {}{detail}", status.as_u16()));
+    }
+    let payload: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    Ok(match style {
+        ModelListStyle::Gemini => parse_gemini_models(&payload),
+        _ => parse_openai_models(&payload),
+    })
+}
+
+/// 拉取供应商的模型列表。
+///
+/// 接入一家供应商后最容易卡住的就是「它到底有哪些模型」：内置目录
+/// 覆盖不到的模型，用户只能一个个手填。这里直接问服务端要一份，
+/// 目录内外一视同仁。
+#[tauri::command]
+async fn fetch_provider_models(
+    provider_id: String,
+    state: State<'_, AppState>,
+) -> Result<ProviderModelsResult, String> {
+    let profile = runs::load_provider_profile(&state, &provider_id)?
+        .ok_or_else(|| "供应商未配置".to_string())?;
+    let key = test_key_refs(&profile, &provider_id)
+        .into_iter()
+        .find_map(|key_ref| provider_key_secret(&key_ref))
+        .ok_or_else(|| "尚未保存 API Key".to_string())?;
+    let base = profile.base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err("这家供应商还没有填写 Base URL".to_string());
+    }
+    let client = http_client()?;
+    // 请求风格的候选顺序：Gemini 主机只能走原生接口；
+    // 其余按鉴权方式先试一种，再退回另一种（自建网关常见双风格）。
+    let candidates: Vec<ModelListStyle> = if base.contains("generativelanguage.googleapis.com")
+        && !base.contains("/openai")
+    {
+        vec![ModelListStyle::Gemini]
+    } else if profile.auth.kind == "header" {
+        vec![ModelListStyle::Anthropic, ModelListStyle::OpenAi]
+    } else {
+        vec![ModelListStyle::OpenAi, ModelListStyle::Anthropic]
+    };
+    let mut last_error = String::new();
+    for style in candidates {
+        match fetch_models_for_style(&client, base, &key, style).await {
+            Ok(models) => {
+                return Ok(ProviderModelsResult {
+                    models,
+                    style: style.name().to_string(),
+                })
+            }
+            Err(error) => {
+                if last_error.is_empty() {
+                    last_error = error;
+                }
+            }
+        }
+    }
+    Err(format!("获取模型列表失败：{last_error}"))
 }
 
 #[tauri::command]
@@ -1109,6 +1424,7 @@ fn split_sheet(
     asset_id: String,
     layout: String,
     node_id: String,
+    node_type: Option<String>,
     project_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<Value>, String> {
@@ -1132,6 +1448,7 @@ fn split_sheet(
     let provenance = json!({
         "projectId": project_id,
         "nodeId": node_id,
+        "nodeType": node_type,
         "sourceAssetId": asset_id,
         "kind": "sheet-view",
     });
@@ -1159,6 +1476,7 @@ fn save_mask(
     mask_data_url: String,
     source_asset_id: String,
     node_id: String,
+    node_type: Option<String>,
     project_id: String,
     state: State<'_, AppState>,
 ) -> Result<Value, String> {
@@ -1189,6 +1507,7 @@ fn save_mask(
     let provenance = json!({
         "projectId": project_id,
         "nodeId": node_id,
+        "nodeType": node_type,
         "sourceAssetId": source_asset_id,
         "kind": "mask",
     });
@@ -2041,6 +2360,7 @@ pub fn run() {
             delete_provider_profile,
             provider_has_key,
             test_provider_profile,
+            fetch_provider_models,
             save_asset_host,
             load_asset_host,
             prepare_paid_run,
@@ -2053,6 +2373,7 @@ pub fn run() {
             read_project_asset_text,
             list_project_assets,
             delete_project_asset,
+            destroy_asset,
             pick_media_files,
             pick_script_file,
             import_script_document,
@@ -2110,6 +2431,58 @@ mod tests {
         assert_eq!(json["imported"][0]["kind"], "image");
         assert_eq!(json["failed"][0]["path"], "/tmp/broken.txt");
         assert_eq!(json["failed"][0]["code"], "MEDIA_FORMAT_INVALID");
+    }
+
+    /// OpenAI / Anthropic 风格的模型列表要能解析出 id 与展示名。
+    #[test]
+    fn parse_openai_models_extracts_ids_and_display_names() {
+        let payload = serde_json::json!({
+            "data": [
+                { "id": "gpt-4o", "display_name": "GPT-4o" },
+                { "id": "gpt-4o-mini" },
+                { "id": "" },
+                { "name": "no-id" }
+            ]
+        });
+        let models = parse_openai_models(&payload);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "gpt-4o");
+        assert_eq!(models[0].display_name.as_deref(), Some("GPT-4o"));
+        // 没有展示名时不编一个：展示名缺失就留着空。
+        assert_eq!(models[1].id, "gpt-4o-mini");
+        assert!(models[1].display_name.is_none());
+    }
+
+    /// Gemini 的模型名带 models/ 前缀，只会做嵌入的模型不能用来生成内容。
+    #[test]
+    fn parse_gemini_models_strips_prefix_and_drops_embedding_models() {
+        let payload = serde_json::json!({
+            "models": [
+                {
+                    "name": "models/gemini-3-pro",
+                    "displayName": "Gemini 3 Pro",
+                    "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                    "name": "models/text-embedding-004",
+                    "supportedGenerationMethods": ["embedContent"]
+                }
+            ]
+        });
+        let models = parse_gemini_models(&payload);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "gemini-3-pro");
+        assert_eq!(models[0].display_name.as_deref(), Some("Gemini 3 Pro"));
+    }
+
+    /// 错误体里不能出现密钥：回显之前先脱敏。
+    #[test]
+    fn model_list_error_body_redacts_the_key() {
+        let secret = "sk-live-0123456789";
+        let body = format!("{{\"error\":\"invalid key {secret}\"}}");
+        let redacted = gateway::redact_secret(&body, secret);
+        assert!(!redacted.contains(secret));
+        assert!(redacted.contains("***"));
     }
 
     /// 测试连接必须按新约定读 Key：keys 里的 keyRef 优先，旧单 Key 账户兜底。
@@ -2392,6 +2765,67 @@ mod tests {
         // 幂等：关联本来就不存在也返回 Ok。
         delete_project_asset_data(&mut connection, "p1", "asset-p1").unwrap();
         delete_project_asset_data(&mut connection, "p1", "missing").unwrap();
+    }
+
+    /// 彻底删除：无引用时清掉关联行、库行与磁盘文件；被引用或共用时拒绝。
+    #[test]
+    fn destroy_asset_requires_no_references() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite3");
+        let mut connection = db::open(&path).unwrap();
+        seed_project(&connection, "p1");
+        let asset_id = "asset-p1";
+        // seed 的 payload 是空的，这里换成完整 AssetRef 以模拟真实入库数据。
+        connection
+            .execute(
+                "UPDATE assets SET payload=?1 WHERE id=?2",
+                [
+                    r#"{"id":"asset-p1","kind":"video","path":"cas/video.mp4","thumbPath":null,"proxyPath":null,"mime":"video/mp4","width":null,"height":null,"duration":null,"bytes":1,"createdAt":"now","provenance":{}}"#,
+                    asset_id,
+                ],
+            )
+            .unwrap();
+
+        // 被运行记录引用：拒绝删除。
+        connection
+            .execute(
+                "UPDATE runs SET payload=?1 WHERE id='run-p1'",
+                [format!("{{\"outputAssetIds\":[\"{asset_id}\"]}}")],
+            )
+            .unwrap();
+        let error = destroy_asset_data(&mut connection, dir.path(), "p1", asset_id).unwrap_err();
+        assert!(error.contains("引用"), "{error}");
+
+        // 引用解除但被别的项目共用：仍然拒绝。
+        connection
+            .execute("UPDATE runs SET payload='{}' WHERE id='run-p1'", [])
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO project_assets (project_id,asset_id,added_at,provenance) VALUES ('p2',?1,'now','{}')",
+                [asset_id],
+            )
+            .unwrap();
+        let error = destroy_asset_data(&mut connection, dir.path(), "p1", asset_id).unwrap_err();
+        assert!(error.contains("共用"), "{error}");
+
+        // 无引用无共用：关联行、库行与磁盘文件一起清掉。
+        connection
+            .execute("DELETE FROM project_assets WHERE project_id='p2' AND asset_id=?1", [asset_id])
+            .unwrap();
+        let body = dir.path().join("cas/video.mp4");
+        std::fs::create_dir_all(body.parent().unwrap()).unwrap();
+        std::fs::write(&body, b"x").unwrap();
+        destroy_asset_data(&mut connection, dir.path(), "p1", asset_id).unwrap();
+        for sql in [
+            "SELECT COUNT(*) FROM assets WHERE id=?1",
+            "SELECT COUNT(*) FROM project_assets WHERE asset_id=?1",
+            "SELECT COUNT(*) FROM asset_origins WHERE asset_id=?1",
+        ] {
+            let count: i64 = connection.query_row(sql, [asset_id], |row| row.get(0)).unwrap();
+            assert_eq!(count, 0);
+        }
+        assert!(!body.exists(), "磁盘文件要被清掉");
     }
 
     /// 删掉供应商配置行：只删自己那家，别家不受影响，删两次也不报错。

@@ -6,6 +6,8 @@ import { assetUrl, saveMask, type MaskAsset } from '../services/tauri';
 interface MaskEditorProps {
   sourceAssetId: string;
   nodeId: string;
+  /** 来源节点类型：写进蒙版资产行，资产库按节点分组用。 */
+  nodeType?: string;
   projectId: string;
   onClose(): void;
   onSaved(asset: MaskAsset): void;
@@ -14,7 +16,7 @@ interface MaskEditorProps {
 type Point = { x: number; y: number };
 
 /** 在源图上画蒙版：白色半透明是要重绘的区域，其余保持原样。 */
-export function MaskEditor({ sourceAssetId, nodeId, projectId, onClose, onSaved }: MaskEditorProps) {
+export function MaskEditor({ sourceAssetId, nodeId, nodeType, projectId, onClose, onSaved }: MaskEditorProps) {
   const displayRef = useRef<HTMLCanvasElement>(null);
   const maskRef = useRef<HTMLCanvasElement | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
@@ -156,7 +158,7 @@ export function MaskEditor({ sourceAssetId, nodeId, projectId, onClose, onSaved 
     setError('');
     setSaving(true);
     try {
-      const asset = await saveMask(mask.toDataURL('image/png'), sourceAssetId, nodeId, projectId);
+      const asset = await saveMask(mask.toDataURL('image/png'), sourceAssetId, nodeId, projectId, nodeType);
       onSaved(asset);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));

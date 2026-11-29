@@ -207,6 +207,7 @@ export function Inspector() {
         splitLayout as 'landscape' | 'portrait',
         node.id,
         project?.id ?? '',
+        node.type,
       );
       useBoardStore.getState().apply({
         type: 'setNodeData',
@@ -434,6 +435,7 @@ export function Inspector() {
         <MaskEditor
           sourceAssetId={maskSourceId}
           nodeId={nodeId}
+          nodeType={node?.type}
           projectId={project?.id ?? ''}
           onClose={() => setMaskEditorOpen(false)}
           onSaved={(asset) => onMaskSaved(asset.assetId)}

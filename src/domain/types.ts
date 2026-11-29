@@ -65,6 +65,8 @@ export interface AssetRef {
     projectId: string;
     displayName?: string;
     nodeId?: string;
+    /** 来源节点类型：资产库按节点分组时显示用，旧资产没有。 */
+    nodeType?: string;
     runId?: string;
     providerId?: string;
     model?: string;
@@ -113,6 +115,8 @@ export interface RunRecord {
   projectId: string;
   boardId: string;
   nodeId: string;
+  /** 来源节点类型：资产库按节点分组时显示用，旧运行记录没有。 */
+  nodeType?: string;
   entityId?: string;
   action: string;
   cacheKey: string;

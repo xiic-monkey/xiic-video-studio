@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { FileAudio, FileText, Film, Image as ImageIcon, Search, Upload, X } from 'lucide-react';
-import { assetThumbUrl, deleteProjectAsset, importMedia } from '../services/tauri';
-import { createNode, sourceNodeType } from '../domain/nodes/definitions';
+import { assetThumbUrl, deleteProjectAsset, destroyAsset, importMedia } from '../services/tauri';
+import { createNode, getNodeDefinition, sourceNodeType } from '../domain/nodes/definitions';
 import { useBoardStore } from '../stores/boardStore';
 import { useAssetStore } from '../stores/assetStore';
 import { confirmAction } from '../ui/confirmStore';
-import type { AssetRef } from '../domain/types';
+import type { AssetRef, BoardDoc } from '../domain/types';
 
 const KIND_LABEL: Record<string, string> = {
   image: '图片',
@@ -32,6 +32,29 @@ interface AssetLibraryProps {
   onClose?: () => void;
 }
 
+/** 按节点分组时的一组：同一个来源节点的全部产物。 */
+interface AssetGroup {
+  key: string;
+  /** 节点类型标题（三视图 / 九宫格……），查不到时「未知来源」。 */
+  typeLabel: string;
+  /** 节点尾号，方便区分同类型的多个节点实例。 */
+  nodeTail: string;
+  assets: AssetRef[];
+  /** 组内最新产出的时间，用于组排序。 */
+  latest: string;
+}
+
+/**
+ * 解析资产的来源节点类型：优先 provenance 里落库的 nodeType，
+ * 旧资产回退到当前画布上的同 ID 节点，都没有就是「未知来源」。
+ */
+function nodeTypeOf(asset: AssetRef, board: BoardDoc | null): string {
+  if (asset.provenance.nodeType) return asset.provenance.nodeType;
+  const nodeId = asset.provenance.nodeId;
+  if (nodeId && board?.nodes[nodeId]) return board.nodes[nodeId].type;
+  return '';
+}
+
 /**
  * 资产库：生成出来与导入的素材按类型集中管理。
  *
@@ -43,9 +66,11 @@ export function AssetLibrary({ projectId, onClose }: AssetLibraryProps) {
   const load = useAssetStore((state) => state.load);
   const refresh = useAssetStore((state) => state.refresh);
   const removeLocal = useAssetStore((state) => state.remove);
+  const board = useBoardStore((state) => state.board);
   const [kind, setKind] = useState('');
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(PAGE_SIZE);
+  const [groupByNode, setGroupByNode] = useState(false);
   const [selectedId, setSelectedId] = useState<string>();
   const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
   const [importing, setImporting] = useState(false);
@@ -82,6 +107,30 @@ export function AssetLibrary({ projectId, onClose }: AssetLibraryProps) {
       return name.toLowerCase().includes(keyword) || item.id.toLowerCase().includes(keyword);
     });
   }, [assets, kind, query]);
+
+  // 按来源节点分组：组头是节点类型 + 尾号，组内保持时间倒序，组按最新产出排。
+  const groups = useMemo<AssetGroup[]>(() => {
+    const map = new Map<string, AssetGroup>();
+    for (const item of visible) {
+      const nodeId = item.provenance.nodeId;
+      const key = nodeId ?? 'imported';
+      const nodeType = nodeTypeOf(item, board);
+      const typeLabel = nodeType
+        ? getNodeDefinition(nodeType)?.title ?? nodeType
+        : nodeId ? '未知来源' : '导入素材';
+      const group = map.get(key) ?? {
+        key,
+        typeLabel,
+        nodeTail: nodeId ? nodeId.slice(-6) : '',
+        assets: [],
+        latest: item.createdAt,
+      };
+      group.assets.push(item);
+      if (item.createdAt > group.latest) group.latest = item.createdAt;
+      map.set(key, group);
+    }
+    return [...map.values()].sort((left, right) => right.latest.localeCompare(left.latest));
+  }, [visible, board]);
 
   // 换筛选条件时重置展开数量：否则「显示更多」会留下一半旧结果的偏移。
   useEffect(() => { setLimit(PAGE_SIZE); }, [kind, query]);
@@ -142,11 +191,55 @@ export function AssetLibrary({ projectId, onClose }: AssetLibraryProps) {
     }
   }
 
+  /** 彻底删除：清掉磁盘文件与所有关联；被引用时后端会拒绝。 */
+  async function destroySelected() {
+    if (!selected || !projectId) return;
+    const confirmed = await confirmAction({
+      title: '彻底删除素材',
+      message: `永久删除「${selected.provenance.displayName ?? selected.id}」？`,
+      detail: '将删除磁盘上的素材文件与全部关联，此操作不可恢复。被画布或运行记录引用时会拒绝删除。',
+      tone: 'danger',
+      confirmText: '彻底删除',
+    });
+    if (!confirmed) return;
+    try {
+      await destroyAsset(projectId, selected.id);
+      removeLocal(selected.id);
+      setSelectedId(undefined);
+      setMessage({ ok: true, text: '素材已彻底删除' });
+    } catch (error) {
+      setMessage({ ok: false, text: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
   const counts = useMemo(() => {
     const map = new Map<string, number>();
     assets.forEach((item) => map.set(item.kind, (map.get(item.kind) ?? 0) + 1));
     return map;
   }, [assets]);
+
+  function renderCard(item: AssetRef) {
+    return (
+      <button
+        key={item.id}
+        type="button"
+        className={`asset-card ${item.id === selectedId ? 'active' : ''}`}
+        title={item.provenance.displayName ?? item.id}
+        onClick={() => setSelectedId(item.id === selectedId ? undefined : item.id)}
+      >
+        {item.kind === 'image' && thumbnails[item.id]
+          ? <img src={thumbnails[item.id]} alt="" />
+          : (
+            <span className="asset-icon">
+              {item.kind === 'video' ? <Film size={14} />
+                : item.kind === 'audio' ? <FileAudio size={14} />
+                  : item.kind === 'text' || item.kind === 'json' ? <FileText size={14} />
+                    : <ImageIcon size={14} />}
+            </span>
+          )}
+      </button>
+    );
+  }
 
   return (
     <section className="asset-library">
@@ -189,30 +282,32 @@ export function AssetLibrary({ projectId, onClose }: AssetLibraryProps) {
           </button>
         ))}
       </div>
-      <div className="asset-grid">
-        {visible.slice(0, limit).map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className={`asset-card ${item.id === selectedId ? 'active' : ''}`}
-            title={item.provenance.displayName ?? item.id}
-            onClick={() => setSelectedId(item.id === selectedId ? undefined : item.id)}
-          >
-            {item.kind === 'image' && thumbnails[item.id]
-              ? <img src={thumbnails[item.id]} alt="" />
-              : (
-                <span className="asset-icon">
-                  {item.kind === 'video' ? <Film size={14} />
-                    : item.kind === 'audio' ? <FileAudio size={14} />
-                      : item.kind === 'text' || item.kind === 'json' ? <FileText size={14} />
-                        : <ImageIcon size={14} />}
-                </span>
-              )}
-          </button>
-        ))}
-        {!visible.length && <span className="studio-badge">暂无资产</span>}
+      <div className="asset-view-toggle">
+        <button type="button" className={!groupByNode ? 'active' : ''} onClick={() => setGroupByNode(false)}>平铺</button>
+        <button type="button" className={groupByNode ? 'active' : ''} onClick={() => setGroupByNode(true)}>按节点分组</button>
       </div>
-      {visible.length > limit && (
+      {groupByNode ? (
+        <div className="asset-groups">
+          {groups.map((group) => (
+            <section key={group.key} className="asset-group">
+              <header className="asset-group-head">
+                <span className="asset-group-type">{group.typeLabel}</span>
+                {group.nodeTail && <span className="asset-group-name">节点 …{group.nodeTail}</span>}
+                <span className="asset-group-time">{new Date(group.latest).toLocaleDateString('zh-CN')}</span>
+                <span className="studio-badge">{group.assets.length}</span>
+              </header>
+              <div className="asset-grid">{group.assets.map(renderCard)}</div>
+            </section>
+          ))}
+          {!groups.length && <span className="studio-badge">暂无资产</span>}
+        </div>
+      ) : (
+        <div className="asset-grid">
+          {visible.slice(0, limit).map(renderCard)}
+          {!visible.length && <span className="studio-badge">暂无资产</span>}
+        </div>
+      )}
+      {!groupByNode && visible.length > limit && (
         <button type="button" className="studio-button secondary" onClick={() => setLimit((value) => value + PAGE_SIZE)}>
           显示更多（还有 {visible.length - limit} 个）
         </button>
@@ -229,6 +324,7 @@ export function AssetLibrary({ projectId, onClose }: AssetLibraryProps) {
             {selectedKind && (
               <button type="button" className="studio-button secondary" onClick={addSelectedToCanvas}>添加到画布</button>
             )}
+            <button type="button" className="studio-button danger" onClick={() => void destroySelected()}>彻底删除</button>
             <button type="button" className="studio-button danger" onClick={() => void removeSelected()}>移除</button>
           </div>
         </div>
