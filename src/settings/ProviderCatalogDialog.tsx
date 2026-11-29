@@ -1,7 +1,12 @@
 import { useMemo, useState } from 'react';
-import { Check, Plus, Server } from 'lucide-react';
+import { Check, Plus, Search, Server } from 'lucide-react';
 import { providerTemplates } from '../domain/providers/providerCatalog';
 import type { CustomProviderInput } from '../domain/providers/providerCatalog';
+import {
+  PROVIDER_CATEGORY_LABELS,
+  PROVIDER_CATEGORY_ORDER,
+} from '../domain/providers/providerTemplates';
+import type { ProviderTemplate } from '../domain/providers/providerTemplates';
 import { useProviderStore } from '../stores/providerStore';
 import { Dialog } from '../ui/Dialog';
 
@@ -19,10 +24,10 @@ interface ProviderCatalogDialogProps {
  *
  * 和 OpenCode 的 `auth login` 一个思路：先从内置目录里挑一家供应商，
  * 再填 API Key——接入即用，它的模型立刻进入可选列表。
- * 目录条目由模型目录派生，不是另写一份名单。
  *
- * 目录覆盖不到的情况（自建网关、中转站、本地推理服务）走「自定义供应商」，
- * 用户自己给 Base URL 和鉴权方式，模型之后再往里加。
+ * 目录按「官方直连 / 订阅套餐 / 聚合中转」分组：订阅套餐（Token Plan、
+ * Coding Plan 这类）往往与按量共用同一个地址但计费不同，分组标出来
+ * 用户才敢直接接。
  */
 export function ProviderCatalogDialog({ open, onClose, onPick, onPickCustom }: ProviderCatalogDialogProps) {
   const profiles = useProviderStore((state) => state.profiles);
@@ -31,12 +36,30 @@ export function ProviderCatalogDialog({ open, onClose, onPick, onPickCustom }: P
   const [name, setName] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
   const [authType, setAuthType] = useState<'bearer' | 'header'>('bearer');
+  const [query, setQuery] = useState('');
+
+  const groups = useMemo(() => {
+    const keyword = query.trim().toLowerCase();
+    const matched = keyword
+      ? templates.filter((template) =>
+        template.name.toLowerCase().includes(keyword)
+        || template.baseUrl.toLowerCase().includes(keyword)
+        || (template.note ?? '').toLowerCase().includes(keyword))
+      : templates;
+    return PROVIDER_CATEGORY_ORDER
+      .map((category) => ({
+        category,
+        items: matched.filter((template) => template.category === category),
+      }))
+      .filter((group) => group.items.length > 0);
+  }, [templates, query]);
 
   function close() {
     setCustom(false);
     setName('');
     setBaseUrl('');
     setAuthType('bearer');
+    setQuery('');
     onClose();
   }
 
@@ -44,6 +67,36 @@ export function ProviderCatalogDialog({ open, onClose, onPick, onPickCustom }: P
     if (!name.trim() || !baseUrl.trim()) return;
     onPickCustom({ name: name.trim(), baseUrl: baseUrl.trim(), authType });
     close();
+  }
+
+  function isAdded(template: ProviderTemplate): boolean {
+    return profiles.some((profile) => profile.id === template.id
+      || (profile.name === template.name && profile.baseUrl === template.baseUrl));
+  }
+
+  function renderItem(template: ProviderTemplate) {
+    const added = isAdded(template);
+    return (
+      <button
+        key={template.id}
+        type="button"
+        className="provider-catalog-item"
+        disabled={added}
+        onClick={() => { onPick(template.id); close(); }}
+      >
+        <div className="provider-catalog-main">
+          <b>{template.name}</b>
+          <span className="inspector-note">{template.baseUrl}</span>
+          <span className="inspector-note">
+            {template.models.length} 个模型
+            {template.note ? ` · ${template.note}` : ''}
+          </span>
+        </div>
+        {added
+          ? <span className="studio-badge"><Check size={11} /> 已添加</span>
+          : <span className="studio-icon-button"><Plus size={14} /></span>}
+      </button>
+    );
   }
 
   return (
@@ -96,30 +149,23 @@ export function ProviderCatalogDialog({ open, onClose, onPick, onPickCustom }: P
         </div>
       ) : (
         <>
+          <div className="provider-catalog-search">
+            <Search size={13} />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="搜索供应商"
+              aria-label="搜索供应商"
+            />
+          </div>
           <div className="provider-catalog-list">
-            {templates.map((template) => {
-              const added = profiles.some((profile) => profile.id === template.id
-                || (profile.name === template.name && profile.baseUrl === template.baseUrl));
-              return (
-                <button
-                  key={template.id}
-                  type="button"
-                  className="provider-catalog-item"
-                  disabled={added}
-                  onClick={() => { onPick(template.id); close(); }}
-                >
-                  <div className="provider-catalog-main">
-                    <b>{template.name}</b>
-                    <span className="inspector-note">{template.baseUrl}</span>
-                    <span className="inspector-note">{template.models.length} 个模型</span>
-                  </div>
-                  {added
-                    ? <span className="studio-badge"><Check size={11} /> 已添加</span>
-                    : <span className="studio-icon-button"><Plus size={14} /></span>}
-                </button>
-              );
-            })}
-            {!templates.length && <p className="inspector-note">内置目录里还没有供应商。</p>}
+            {groups.map((group) => (
+              <section key={group.category} className="provider-catalog-group">
+                <h4>{PROVIDER_CATEGORY_LABELS[group.category]}</h4>
+                {group.items.map(renderItem)}
+              </section>
+            ))}
+            {!groups.length && <p className="inspector-note">没有匹配的供应商。</p>}
             <button
               type="button"
               className="provider-catalog-item"

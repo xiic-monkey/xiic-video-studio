@@ -21,8 +21,10 @@ import {
   setProviderKeyById,
   deleteProviderKeyById,
   testProviderProfile,
+  fetchProviderModels,
   type AssetHostConfig,
   type ProviderTestResult,
+  type ProviderModelsResult,
 } from '../services/tauri';
 
 function messageOf(error: unknown): string {
@@ -85,6 +87,8 @@ interface ProviderState {
   /** 移除这家供应商提供的某个模型。 */
   removeBinding(profile: ProviderProfile, modelId: string): ProviderProfile;
   test(providerId: string): Promise<ProviderTestResult>;
+  /** 向供应商要一份模型列表：目录外的模型靠它接进来。 */
+  fetchModels(providerId: string): Promise<ProviderModelsResult>;
   saveHost(config: AssetHostConfig): Promise<void>;
   openSettings(): void;
   closeSettings(): void;
@@ -252,6 +256,10 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
 
   async test(providerId) {
     return testProviderProfile(providerId);
+  },
+
+  async fetchModels(providerId) {
+    return fetchProviderModels(providerId);
   },
 
   async saveHost(config) {

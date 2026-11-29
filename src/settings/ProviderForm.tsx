@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
-import { CATALOG, catalogModel, protocolLabel } from '../domain/providers/catalog';
+import { Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { CATALOG, capabilityProtocols, catalogModel, protocolLabel } from '../domain/providers/catalog';
 import {
   CUSTOM_CAPABILITIES,
   customCapabilityOption,
   customModelBinding,
+  guessModelBinding,
+  guessProtocolFor,
   protocolOptionsFor,
 } from '../domain/providers/customModels';
 import { isCustomProvider, isProviderConnected, templateForProfile } from '../domain/providers/providerCatalog';
@@ -13,6 +15,8 @@ import { normalizedKeys, useProviderStore } from '../stores/providerStore';
 import { confirmAction } from '../ui/confirmStore';
 import { keyStatusLabel } from '../domain/production/labels';
 import { ActionSelect } from '../ui/ActionSelect';
+import { ProviderModelPicker } from './ProviderModelPicker';
+import type { ProviderModelEntry } from '../services/tauri';
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -26,6 +30,15 @@ const CAPABILITY_LABEL: Record<string, string> = {
   'audio.tts': '语音',
 };
 
+/** 一组能力共有的协议：像生图和图片编辑共用同一套接口时才有交集。 */
+function sharedProtocols(capabilities: string[]): ProtocolId[] {
+  const lists = capabilities
+    .map((capability) => customCapabilityOption(capability)?.protocols ?? [])
+    .filter((list) => list.length > 0);
+  if (!lists.length) return [];
+  return lists.reduce((acc, list) => acc.filter((protocol) => list.includes(protocol)));
+}
+
 export function ProviderForm({ profile }: { profile: ProviderProfile }) {
   const saveProfile = useProviderStore((state) => state.saveProfile);
   const saveKeyById = useProviderStore((state) => state.saveKeyById);
@@ -35,6 +48,7 @@ export function ProviderForm({ profile }: { profile: ProviderProfile }) {
   const upsertBinding = useProviderStore((state) => state.upsertBinding);
   const removeBinding = useProviderStore((state) => state.removeBinding);
   const test = useProviderStore((state) => state.test);
+  const fetchModels = useProviderStore((state) => state.fetchModels);
 
   const [name, setName] = useState(profile.name);
   const [baseUrl, setBaseUrl] = useState(profile.baseUrl);
@@ -43,10 +57,13 @@ export function ProviderForm({ profile }: { profile: ProviderProfile }) {
   const [models, setModels] = useState<ModelConfig[]>(profile.models);
   const [keyInputs, setKeyInputs] = useState<Record<string, string>>({});
   const [customModelId, setCustomModelId] = useState('');
-  const [customCapability, setCustomCapability] = useState(CUSTOM_CAPABILITIES[0].capability);
+  const [customCapabilities, setCustomCapabilities] = useState<string[]>([CUSTOM_CAPABILITIES[0].capability]);
   const [customProtocol, setCustomProtocol] = useState<ProtocolId>(CUSTOM_CAPABILITIES[0].protocols[0]);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [fetching, setFetching] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [fetched, setFetched] = useState<ProviderModelEntry[]>([]);
   const [status, setStatus] = useState<{ ok: boolean; message: string }>();
 
   useEffect(() => {
@@ -63,11 +80,8 @@ export function ProviderForm({ profile }: { profile: ProviderProfile }) {
   const template = useMemo(() => templateForProfile(profile), [profile]);
   const custom = useMemo(() => isCustomProvider(profile), [profile]);
 
-  /** 自定义模型可选的协议：跟着所选能力走。 */
-  const customProtocols = useMemo(
-    () => customCapabilityOption(customCapability)?.protocols ?? [],
-    [customCapability],
-  );
+  /** 自定义模型可选的协议：取所选能力协议列表的交集；没有交集就退到各能力的默认协议。 */
+  const customProtocols = useMemo(() => sharedProtocols(customCapabilities), [customCapabilities]);
 
   /**
    * 这家能提供的模型：目录里给它的那些，加上用户自己加的。
@@ -99,6 +113,19 @@ export function ProviderForm({ profile }: { profile: ProviderProfile }) {
   }, [template, models]);
 
   const addableModels = useMemo(() => CATALOG.filter((catalog) => !selectedIds.has(catalog.id)), [selectedIds]);
+
+  /**
+   * 这家能提供、但还没接进来的模型。
+   *
+   * 「接入即绑定」是产品的基本原则：连上供应商，它的模型就该可用。
+   * 但配置可能是用户自己建的（自建网关填了同样的地址），也可能是
+   * 目录更新之前建的——这些情况下目录模型不会自动挂上，用户看到的就是
+   * 「目录里明明有这个模型，列表里却没有」。这里给一个显式的一键补齐入口。
+   */
+  const unboundOffered = useMemo(
+    () => offeredModels.filter((item) => !selectedIds.has(item.id)),
+    [offeredModels, selectedIds],
+  );
 
   function currentProfile(next: Partial<ProviderProfile> = {}): ProviderProfile {
     return {
@@ -136,11 +163,15 @@ export function ProviderForm({ profile }: { profile: ProviderProfile }) {
   function addCustomModel() {
     const modelId = customModelId.trim();
     if (!modelId) return;
+    if (!customCapabilities.length) {
+      setStatus({ ok: false, message: '至少勾选一个能力' });
+      return;
+    }
     if (selectedIds.has(modelId)) {
       setStatus({ ok: false, message: `「${modelId}」已经在列表里了` });
       return;
     }
-    const binding = customModelBinding(modelId, customCapability, customProtocol);
+    const binding = customModelBinding(modelId, customCapabilities, customProtocol);
     const next = upsertBinding(currentProfile(), modelId, binding);
     setModels(next.models);
     setCustomModelId('');
@@ -151,6 +182,53 @@ export function ProviderForm({ profile }: { profile: ProviderProfile }) {
     const binding = models.find((model) => model.id === modelId);
     const protocols = { ...(binding?.protocols ?? {}), [capability]: protocol as ProtocolId };
     patchModel(modelId, { protocols });
+  }
+
+  /**
+   * 勾选/取消一个已有绑定的能力（仅目录外的自定义模型）。
+   *
+   * 之前能力只在添加时声明一次，之后改不了：模型实际支持生图+编辑
+   * 而添加时只勾了一个，就永远补不上另一半。保留能力沿用已选协议，
+   * 新勾的能力沿用绑定里已用的协议（若适用），否则退到该能力的默认。
+   */
+  function toggleBindingCapability(modelId: string, capability: string) {
+    const binding = models.find((model) => model.id === modelId);
+    if (!binding) return;
+    const has = binding.capabilities.some((item) => item.capability === capability);
+    const nextIds = has
+      ? binding.capabilities.map((item) => item.capability).filter((id) => id !== capability)
+      : [...binding.capabilities.map((item) => item.capability), capability];
+    if (!nextIds.length) {
+      setStatus({ ok: false, message: '至少保留一个能力' });
+      return;
+    }
+    const protocols: Record<string, ProtocolId> = {};
+    const declared = nextIds.map((id) => {
+      const option = customCapabilityOption(id);
+      const retained = binding.capabilities.find((item) => item.capability === id);
+      const protocol = binding.protocols?.[id]
+        ?? (Object.values(binding.protocols ?? {}) as ProtocolId[])
+          .find((item) => option?.protocols.includes(item))
+        ?? option?.protocols[0];
+      if (protocol) protocols[id] = protocol;
+      return retained ?? {
+        capability: id,
+        inputTransport: option?.inputTransport ?? ['dataUrl'],
+        async: option?.async ?? false,
+        protocols: protocol ? [protocol] : [],
+      };
+    });
+    patchModel(modelId, { capabilities: declared, protocols });
+  }
+
+  /** 勾选/取消自定义模型的一个能力；协议没有交集时退到新交集的第一个。 */
+  function toggleCustomCapability(capability: string) {
+    const next = customCapabilities.includes(capability)
+      ? customCapabilities.filter((item) => item !== capability)
+      : [...customCapabilities, capability];
+    setCustomCapabilities(next);
+    const shared = sharedProtocols(next);
+    if (shared.length && !shared.includes(customProtocol)) setCustomProtocol(shared[0]);
   }
 
   function patchKeyLabel(keyId: string, label: string) {
@@ -203,6 +281,84 @@ export function ProviderForm({ profile }: { profile: ProviderProfile }) {
     } finally {
       setTesting(false);
     }
+  }
+
+  /**
+   * 拉取供应商的模型列表。
+   *
+   * 和测试连接一样先落库再请求：后端只能读已保存的配置，
+   * 用户刚填的 Key 没保存的话，拉回来的是旧 Key 下的列表。
+   */
+  async function runFetchModels() {
+    setFetching(true);
+    setStatus(undefined);
+    try {
+      const saved = await save();
+      if (!saved) return;
+      const result = await fetchModels(profile.id);
+      if (!result.models.length) {
+        setStatus({ ok: false, message: '这家供应商没有返回模型列表' });
+        return;
+      }
+      setFetched(result.models);
+      setPickerOpen(true);
+    } catch (error) {
+      setStatus({ ok: false, message: messageOf(error) });
+    } finally {
+      setFetching(false);
+    }
+  }
+
+  /**
+   * 把一批模型绑到这家供应商上。
+   *
+   * 目录里的模型用目录声明的能力，协议按这家供应商的接口家族选
+   * （同一家 OpenRouter 上的 Claude 走的是 OpenAI 兼容协议，不是 Anthropic）。
+   * 目录外的模型按 id 猜能力与协议，猜不出来就跳过——绑错协议一调用就失败。
+   */
+  function bindModelIds(modelIds: string[]) {
+    const family = template?.family ?? 'openai';
+    let next = models;
+    const skipped: string[] = [];
+    for (const modelId of modelIds) {
+      const catalog = catalogModel(modelId);
+      let binding: ModelConfig | undefined;
+      if (catalog) {
+        const protocols: Record<string, ProtocolId> = {};
+        for (const capability of catalog.capabilities) {
+          const protocol = guessProtocolFor(capability.capability, family)
+            ?? capabilityProtocols(catalog.id, capability.capability)[0];
+          if (protocol) protocols[capability.capability] = protocol;
+        }
+        binding = {
+          id: catalog.id,
+          displayName: catalog.displayName,
+          vendor: catalog.vendor,
+          capabilities: catalog.capabilities,
+          defaults: catalog.defaults,
+          params: catalog.params,
+          protocols,
+          priority: 100,
+          enabled: true,
+        };
+      } else {
+        const entry = fetched.find((item) => item.id === modelId);
+        binding = guessModelBinding(modelId, family, entry?.displayName);
+        if (!binding) {
+          skipped.push(modelId);
+          continue;
+        }
+      }
+      next = upsertBinding({ ...profile, models: next }, modelId, binding).models;
+    }
+    setModels(next);
+    const added = modelIds.length - skipped.length;
+    setStatus({
+      ok: true,
+      message: skipped.length
+        ? `已添加 ${added} 个模型；${skipped.length} 个猜不出能力，已跳过：${skipped.slice(0, 3).join('、')}`
+        : `已添加 ${added} 个模型`,
+    });
   }
 
   async function removeKeyRow(keyId: string) {
@@ -338,12 +494,53 @@ export function ProviderForm({ profile }: { profile: ProviderProfile }) {
       <div className="settings-models">
         <div className="settings-models-head">
           <h4>提供的模型</h4>
-          <ActionSelect
-            label="添加其它模型"
-            placeholder="添加其它模型"
-            options={addableModels.map((catalog) => ({ value: catalog.id, label: catalog.displayName }))}
-            onPick={(modelId) => toggleModel(modelId)}
-          />
+          <div className="settings-models-tools">
+            <button
+              type="button"
+              className="inspector-link"
+              onClick={() => { void runFetchModels(); }}
+              disabled={fetching}
+              title="从供应商拉取它提供的模型清单"
+            >
+              <RefreshCw size={11} /> {fetching ? '获取中…' : '获取模型列表'}
+            </button>
+            <ActionSelect
+              label="添加其它模型"
+              placeholder="添加其它模型"
+              options={addableModels.map((catalog) => ({ value: catalog.id, label: catalog.displayName }))}
+              onPick={(modelId) => toggleModel(modelId)}
+            />
+          </div>
+        </div>
+        {(unboundOffered.length > 0 || !template) && (
+          <div className="settings-models-hint">
+            <span className="inspector-note">
+              {unboundOffered.length > 0
+                ? `内置目录「${template?.name ?? ''}」还有 ${unboundOffered.length} 个模型没接入，接入后才会出现在模型列表里。`
+                : '这家是自定义供应商：模型需要自己加，也可以点「获取模型列表」从服务端拉一份。'}
+            </span>
+            {unboundOffered.length > 0 && (
+              <button
+                type="button"
+                className="inspector-link"
+                onClick={() => bindModelIds(unboundOffered.map((item) => item.id))}
+              >
+                接入这 {unboundOffered.length} 个模型
+              </button>
+            )}
+          </div>
+        )}
+        <div className="settings-capabilities" role="group" aria-label="自定义模型能力">
+          {CUSTOM_CAPABILITIES.map((option) => (
+            <label key={option.capability}>
+              <input
+                type="checkbox"
+                checked={customCapabilities.includes(option.capability)}
+                onChange={() => toggleCustomCapability(option.capability)}
+              />
+              {option.label}
+            </label>
+          ))}
         </div>
         <div className="settings-custom-model">
           <input
@@ -352,29 +549,17 @@ export function ProviderForm({ profile }: { profile: ProviderProfile }) {
             placeholder="模型 ID，例如 gpt-4o-mini"
             aria-label="自定义模型 ID"
           />
-          <select
-            value={customCapability}
-            aria-label="自定义模型能力"
-            onChange={(event) => {
-              const capability = event.target.value;
-              setCustomCapability(capability);
-              const first = customCapabilityOption(capability)?.protocols[0];
-              if (first) setCustomProtocol(first);
-            }}
-          >
-            {CUSTOM_CAPABILITIES.map((option) => (
-              <option key={option.capability} value={option.capability}>{option.label}</option>
-            ))}
-          </select>
-          <select
-            value={customProtocol}
-            aria-label="自定义模型协议"
-            onChange={(event) => setCustomProtocol(event.target.value as ProtocolId)}
-          >
-            {customProtocols.map((protocol) => (
-              <option key={protocol} value={protocol}>{protocolLabel(protocol)}</option>
-            ))}
-          </select>
+          {customProtocols.length > 0 && (
+            <select
+              value={customProtocol}
+              aria-label="自定义模型协议"
+              onChange={(event) => setCustomProtocol(event.target.value as ProtocolId)}
+            >
+              {customProtocols.map((protocol) => (
+                <option key={protocol} value={protocol}>{protocolLabel(protocol)}</option>
+              ))}
+            </select>
+          )}
           <button
             type="button"
             className="studio-button secondary"
@@ -415,6 +600,20 @@ export function ProviderForm({ profile }: { profile: ProviderProfile }) {
                   <Trash2 size={12} />
                 </button>
               </div>
+              {!catalog && (
+                <div className="settings-capabilities" role="group" aria-label="模型能力">
+                  {CUSTOM_CAPABILITIES.map((option) => (
+                    <label key={option.capability}>
+                      <input
+                        type="checkbox"
+                        checked={model.capabilities.some((item) => item.capability === option.capability)}
+                        onChange={() => toggleBindingCapability(model.id, option.capability)}
+                      />
+                      {option.label}
+                    </label>
+                  ))}
+                </div>
+              )}
               <div className="settings-capabilities">
                 {(catalog?.capabilities ?? model.capabilities).map((capability) => {
                   const options = protocolOptionsFor(model, capability.capability);
@@ -450,6 +649,16 @@ export function ProviderForm({ profile }: { profile: ProviderProfile }) {
         </button>
       </div>
       {status && <p className={status.ok ? 'settings-ok' : 'settings-error'}>{status.message}</p>}
+      <ProviderModelPicker
+        open={pickerOpen}
+        models={fetched}
+        boundIds={models.map((model) => model.id)}
+        onClose={() => setPickerOpen(false)}
+        onConfirm={(modelIds) => {
+          bindModelIds(modelIds);
+          setPickerOpen(false);
+        }}
+      />
     </section>
   );
 }

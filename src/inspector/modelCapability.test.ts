@@ -55,4 +55,25 @@ describe('model capability routing', () => {
     expect(capabilityLabel('video.generate')).toBe('视频生成');
     expect(capabilityLabel('unknown.cap')).toBe('unknown.cap');
   });
+
+  it('目录外的模型（自己加的、拉回来的）同样进模型列表', () => {
+    // 用户接了 MiniMax、拉回 MiniMax-M3.1-Flash 这种目录里没有的模型：
+    // 它不在 CATALOG 里，但绑定声明了能力，就该出现在文本模型的列表中。
+    const custom: ProviderProfile[] = [{
+      id: 'minimax-cn', name: 'MiniMax CN', adapter: 'openai-compatible', baseUrl: 'https://api.minimaxi.com',
+      auth: { type: 'bearer', keyRef: 'provider/minimax-cn' }, enabled: true, schemaVersion: 2,
+      keys: [{ id: 'default', label: '默认 Key', keyRef: 'provider/minimax-cn/key/default', enabled: true, status: 'active', hasSecret: true }],
+      models: [{
+        id: 'MiniMax-M3.1-Flash',
+        displayName: 'MiniMax-M3.1-Flash',
+        capabilities: [{ capability: 'text.chat', inputTransport: ['dataUrl'], async: false, protocols: ['openai-chat'] }],
+        protocols: { 'text.chat': 'openai-chat' },
+      }],
+    }];
+    expect(modelOptions(custom, 'text.chat')).toEqual([
+      { providerId: 'minimax-cn', providerName: 'MiniMax CN', modelId: 'MiniMax-M3.1-Flash', modelName: 'MiniMax-M3.1-Flash' },
+    ]);
+    // 能力不匹配的模型不出现：它只是文本模型，不能出现在生图列表里。
+    expect(modelOptions(custom, 'image.generate')).toEqual([]);
+  });
 });

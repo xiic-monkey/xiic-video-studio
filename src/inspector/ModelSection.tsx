@@ -66,7 +66,11 @@ export function ModelSection({ node, choices, hasKeys, capabilityLabel, onOpenSe
         <span className="inspector-note">能力：{capabilityLabel}</span>
         <button type="button" className="inspector-link" onClick={onOpenSettings}>打开设置</button>
       </div>
-      {!choices.length && <p className="inspector-warning">没有可用模型，请先在设置中添加模型并保存 Key。</p>}
+      {!choices.length && (
+        <p className="inspector-warning">
+          没有支持当前能力（{capabilityLabel}）的可用模型：可能是模型没声明这项能力，或供应商未保存 Key。可在设置里检查模型的能力勾选。
+        </p>
+      )}
       {selectedChoice && (
         <p className="inspector-note">
           候选顺序：{selectedChoice.providers.map((provider) => provider.providerName).join(' → ')}

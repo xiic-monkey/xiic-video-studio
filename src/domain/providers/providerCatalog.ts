@@ -1,44 +1,57 @@
 import type { ModelConfig, ProtocolId, ProviderKey, ProviderProfile } from '../types';
 import { CATALOG, catalogModel } from './catalog';
+import { PROVIDER_TEMPLATES } from './providerTemplates';
+import type { ProviderCategory, ProviderFamily, ProviderTemplate, ProviderTemplateModel } from './providerTemplates';
+
+export type { ProviderCategory, ProviderFamily, ProviderTemplate, ProviderTemplateModel };
 
 /**
  * 供应商目录。
  *
- * 对应 OpenCode 用的 models.dev 供应商表：每个供应商有自己的 Base URL、
- * 鉴权方式和一份模型清单。这里的数据不是另写一份，而是从模型目录的
- * `suggestedProviders` 派生的——目录是唯一真源，加模型即自动多一家供应商。
+ * 内置清单在 providerTemplates.ts：一家供应商 = 一份 Base URL、鉴权方式、
+ * 接口家族和一份模型建议。模型目录（catalog.ts）里 suggestedProviders 的
+ * name + baseUrl 命中清单时，目录里的模型自动并进来——目录升级即自动多出
+ * 新模型，清单不必跟着改。
  */
-export interface ProviderTemplate {
-  /** 目录 id：新增配置时的默认 id。 */
-  id: string;
-  name: string;
-  baseUrl: string;
-  authType: 'bearer' | 'header';
-  /** 这家供应商提供的模型，以及建议协议。 */
-  models: Array<{ id: string; protocol: ProtocolId }>;
-}
 
-/** 目录里已知的供应商 id。中文名没有稳定的 slug，手写一张对照表。 */
-const PROVIDER_IDS: Record<string, string> = {
-  OpenAI: 'openai',
-  Anthropic: 'anthropic',
-  DeepSeek: 'deepseek',
-  'Google Gemini': 'google-gemini',
-  '阿里百炼': 'aliyun-bailian',
-  '火山方舟': 'volcengine-ark',
-  MiniMax: 'minimax',
-  '小米 MiMo': 'xiaomi-mimo',
+/** 协议能干什么活：一个协议可能对应多个能力（比如图片协议既能生图也能改图）。 */
+const PROTOCOL_CAPABILITIES: Record<ProtocolId, string[]> = {
+  'openai-chat': ['text.chat'],
+  'openai-responses': ['text.chat'],
+  'anthropic-messages': ['text.chat'],
+  'openai-images': ['image.generate', 'image.edit'],
+  'qwen-image': ['image.generate', 'image.edit'],
+  'banana-image': ['image.generate', 'image.edit'],
+  'openai-audio': ['audio.tts'],
+  'minimax-tts': ['audio.tts'],
+  'mimo-tts': ['audio.tts'],
+  'minimax-video': ['video.generate'],
+  'seedance-video': ['video.generate'],
 };
 
-function templateId(name: string): string {
-  const known = PROVIDER_IDS[name];
-  if (known) return known;
-  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-  return slug ? `custom-${slug}` : 'custom-provider';
+/** 协议对应的主能力：目录外的模型只有协议时，用它推断能力。 */
+export function primaryCapabilityOf(protocol: ProtocolId): string {
+  return PROTOCOL_CAPABILITIES[protocol]?.[0] ?? 'text.chat';
 }
 
-/** 全部供应商目录条目。 */
-export function providerTemplates(): ProviderTemplate[] {
+/** 协议对应的全部能力。 */
+export function capabilitiesOfProtocol(protocol: ProtocolId): string[] {
+  return PROTOCOL_CAPABILITIES[protocol] ?? ['text.chat'];
+}
+
+/** 协议家族：由目录里出现的协议反推供应商的接口风格。 */
+function familyOfProtocols(protocols: ProtocolId[]): ProviderFamily {
+  if (protocols.includes('minimax-video') || protocols.includes('minimax-tts')) return 'minimax';
+  if (protocols.includes('seedance-video')) return 'seedance';
+  if (protocols.includes('qwen-image')) return 'qwen';
+  if (protocols.includes('banana-image')) return 'gemini';
+  if (protocols.includes('mimo-tts')) return 'mimo';
+  if (protocols.includes('anthropic-messages')) return 'anthropic';
+  return 'openai';
+}
+
+/** 模型目录里派生出来的供应商条目。 */
+function catalogTemplates(): ProviderTemplate[] {
   const byProvider = new Map<string, ProviderTemplate>();
   for (const model of CATALOG) {
     for (const suggestion of model.suggestedProviders ?? []) {
@@ -46,10 +59,12 @@ export function providerTemplates(): ProviderTemplate[] {
       let template = byProvider.get(key);
       if (!template) {
         template = {
-          id: templateId(suggestion.name),
+          id: '',
           name: suggestion.name,
           baseUrl: suggestion.baseUrl,
           authType: suggestion.authType ?? 'bearer',
+          family: 'openai',
+          category: 'official',
           models: [],
         };
         byProvider.set(key, template);
@@ -59,8 +74,42 @@ export function providerTemplates(): ProviderTemplate[] {
       }
     }
   }
+  return [...byProvider.values()].map((template) => {
+    const slug = template.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    return {
+      ...template,
+      family: familyOfProtocols(template.models.map((item) => item.protocol)),
+      // 中文名没有可用 slug，退回主机名；再不行就给一个稳定序号。
+      id: slug ? `custom-${slug}` : `custom-${hostOf(template.baseUrl).replace(/[^a-z0-9]+/g, '-') || 'provider'}`,
+    };
+  });
+}
+
+/**
+ * 全部供应商目录条目。
+ *
+ * 静态清单打底，模型目录派生补齐：清单里没有但目录里出现的供应商
+ * 也会出现（不会因为清单没更新就看不到），清单里有的则把目录模型并进去。
+ */
+export function providerTemplates(): ProviderTemplate[] {
+  const merged = new Map<string, ProviderTemplate>();
+  for (const template of PROVIDER_TEMPLATES) {
+    merged.set(template.id, { ...template, models: [...template.models] });
+  }
+  for (const derived of catalogTemplates()) {
+    const existing = [...merged.values()].find(
+      (template) => template.name === derived.name && template.baseUrl === derived.baseUrl,
+    );
+    if (existing) {
+      for (const model of derived.models) {
+        if (!existing.models.some((item) => item.id === model.id)) existing.models.push(model);
+      }
+      continue;
+    }
+    merged.set(derived.id, derived);
+  }
   // 按目录 id 排：中文名排在英文字母前面会显得乱，按 id 排出来是一张稳定的清单。
-  return [...byProvider.values()].sort((left, right) => left.id.localeCompare(right.id));
+  return [...merged.values()].sort((left, right) => left.id.localeCompare(right.id));
 }
 
 export function providerTemplate(templateIdValue: string): ProviderTemplate | undefined {
@@ -183,6 +232,25 @@ export function connectedModelIds(profiles: ProviderProfile[]): Set<string> {
   return ids;
 }
 
+/** 目录外的模型：按模板给的能力与协议生成一条绑定。 */
+function customBinding(item: ProviderTemplateModel, vendor: string): ModelConfig {
+  const capability = item.capability ?? primaryCapabilityOf(item.protocol);
+  return {
+    id: item.id,
+    displayName: item.displayName ?? item.id,
+    vendor,
+    capabilities: [{
+      capability,
+      inputTransport: capability === 'video.generate' ? ['publicUrl'] : ['dataUrl'],
+      async: capability === 'video.generate',
+      protocols: [item.protocol],
+    }],
+    protocols: { [capability]: item.protocol },
+    priority: 100,
+    enabled: true,
+  };
+}
+
 /**
  * 按目录条目生成供应商配置草稿。
  *
@@ -212,7 +280,10 @@ export function profileFromTemplate(template: ProviderTemplate, existingIds: str
   };
   for (const item of template.models) {
     const catalog = catalogModel(item.id);
-    if (!catalog) continue;
+    if (!catalog) {
+      profile.models.push(customBinding(item, template.name));
+      continue;
+    }
     const protocols: Record<string, ProtocolId> = {};
     for (const capability of catalog.capabilities) protocols[capability.capability] = item.protocol;
     const binding: ModelConfig = {
