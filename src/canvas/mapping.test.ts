@@ -61,6 +61,18 @@ describe('canvas mapping', () => {
     expect(toFlowEdges(doc)).toEqual([]);
     expect(danglingEdgeCount(doc)).toBe(1);
   });
+
+  it('marks selected edges visually so the click is visible', () => {
+    const doc = makeDoc([node('t', 'text'), node('i', 'image')], [edge('e1', 't', 'i'), edge('e2', 'i', 't')]);
+    const [plain] = toFlowEdges(doc);
+    const [selected] = toFlowEdges(doc, new Set(['e1']));
+    expect(plain.className).toBeUndefined();
+    expect(plain.selected).toBe(false);
+    expect(plain.style?.strokeWidth).toBe(1.4);
+    expect(selected.selected).toBe(true);
+    expect(selected.className).toBe('is-selected');
+    expect(selected.style?.strokeWidth).toBe(2.8);
+  });
 });
 
 describe('拖素材落到节点上时自动接哪个端口', () => {

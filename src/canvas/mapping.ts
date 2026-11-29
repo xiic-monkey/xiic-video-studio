@@ -199,21 +199,35 @@ export function toFlowNodes(doc: BoardDoc, selectedIds: string[] = [], stale?: S
     .map((node) => shellOf(node, nodeData(node, stale?.has(node.id) ?? false), selected.has(node.id)));
 }
 
-export function toFlowEdges(doc: BoardDoc): Edge[] {
+/**
+ * 边必须自己画选中态。
+ *
+ * stroke / strokeWidth 走的是内联样式，会盖掉 React Flow 默认的
+ * `.react-flow__edge.selected` 规则，点了连线也不会变色；
+ * 所以按 selectedIds 直接把粗细和光晕算进 className 与 style。
+ */
+export function toFlowEdges(doc: BoardDoc, selectedIds?: ReadonlySet<string>): Edge[] {
   return Object.values(doc.edges)
     .filter((edge) => doc.nodes[edge.source] && doc.nodes[edge.target])
-    .map((edge) => ({
-      id: edge.id,
-      source: edge.source,
-      target: edge.target,
-      sourceHandle: edge.sourcePort,
-      targetHandle: edge.targetPort,
-      label: ROLE_LABEL[edge.role],
-      labelStyle: { fill: 'var(--text-muted)', fontSize: 9 },
-      labelBgStyle: { fill: 'var(--panel)', fillOpacity: 0.92 },
-      style: { stroke: ROLE_COLOR[edge.role], strokeWidth: 1.4 },
-      data: { role: edge.role },
-    }));
+    .map((edge) => {
+      const selected = selectedIds?.has(edge.id) ?? false;
+      return {
+        id: edge.id,
+        source: edge.source,
+        target: edge.target,
+        sourceHandle: edge.sourcePort,
+        targetHandle: edge.targetPort,
+        label: ROLE_LABEL[edge.role],
+        // selected 必须一起下发：React Flow 的边是受控的，缺了这个字段，
+        // 内部选中态会被下一次 props 同步清掉，多选/取消选中都会错位。
+        selected,
+        className: selected ? 'is-selected' : undefined,
+        labelStyle: { fill: selected ? 'var(--text)' : 'var(--text-muted)', fontSize: 9 },
+        labelBgStyle: { fill: 'var(--panel)', fillOpacity: 0.92 },
+        style: { stroke: ROLE_COLOR[edge.role], strokeWidth: selected ? 2.8 : 1.4 },
+        data: { role: edge.role },
+      };
+    });
 }
 
 export function danglingEdgeCount(doc: BoardDoc): number {

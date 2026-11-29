@@ -75,12 +75,24 @@ function CanvasInner() {
   // measured 变了要重建 userNode（minimap 依赖它算包围盒），所以订阅一下。
   const [measuredTick, bumpMeasured] = useReducer((n: number) => n + 1, 0);
   useEffect(() => subscribeMeasured(bumpMeasured), []);
+  // 连线也要能点选后按退格删除。
+  // React Flow 的删除键被 deleteKeyCode={null} 关掉了（改由下面的全局
+  // keydown 统一处理），所以选中态得自己记一份。
+  const [selectedEdgeIds, setSelectedEdgeIds] = useState<ReadonlySet<string>>(() => new Set());
   const nodes = useMemo(
     () => (board ? toFlowNodes(board, selectedNodeIds, staleNodeIds) : []),
     [board, selectedNodeIds, staleNodeIds, measuredTick],
   );
-  const edges = useMemo(() => (board ? toFlowEdges(board) : []), [board]);
+  const edges = useMemo(
+    () => (board ? toFlowEdges(board, selectedEdgeIds) : []),
+    [board, selectedEdgeIds],
+  );
   const dangling = board ? danglingEdgeCount(board) : 0;
+
+  // 切换画布（项目/版本）时旧的连线 id 全部失效，清掉免得误删新画布的边。
+  useEffect(() => {
+    setSelectedEdgeIds(new Set());
+  }, [board?.id]);
 
   useEffect(() => {
     void useRunStore.getState().load(board?.id);
@@ -140,6 +152,19 @@ function CanvasInner() {
         useBoardStore.getState().apply({ type: 'disconnect', edgeId: change.id });
       }
     }
+    // 只处理与选中/删除相关的变化，拖动连线的临时状态不碰。
+    if (!changes.some((change) => change.type === 'select' || change.type === 'remove')) return;
+    setSelectedEdgeIds((prev) => {
+      const next = new Set(prev);
+      for (const change of changes) {
+        if (change.type === 'select') {
+          if (change.selected) next.add(change.id); else next.delete(change.id);
+        } else if (change.type === 'remove') {
+          next.delete(change.id);
+        }
+      }
+      return next;
+    });
   }, []);
 
   const onConnect = useCallback((connection: Connection) => {
@@ -516,20 +541,29 @@ function CanvasInner() {
         }, 120);
         return;
       }
-      if ((event.key === 'Delete' || event.key === 'Backspace') && store.selectedNodeIds.length) {
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        // 撤销/重做可能已经把选中的边删掉了，按当前画布过滤一遍再删。
+        const liveEdges = store.board?.edges ?? {};
+        const edgeIds = [...selectedEdgeIds].filter((edgeId) => liveEdges[edgeId]);
+        if (!store.selectedNodeIds.length && !edgeIds.length) return;
         event.preventDefault();
-        store.applyMany(store.selectedNodeIds.map((nodeId) => ({ type: 'removeNode' as const, nodeId })));
+        store.applyMany([
+          ...store.selectedNodeIds.map((nodeId) => ({ type: 'removeNode' as const, nodeId })),
+          ...edgeIds.map((edgeId) => ({ type: 'disconnect' as const, edgeId })),
+        ]);
         store.selectMany([]);
+        setSelectedEdgeIds(new Set());
         return;
       }
       if (event.key === 'Escape') {
         setOpenGroup(undefined);
         store.selectMany([]);
+        setSelectedEdgeIds(new Set());
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [groupSelection, ungroupSelection, applyImportedImage]);
+  }, [groupSelection, ungroupSelection, applyImportedImage, selectedEdgeIds]);
 
   useEffect(() => {
     if (!notice) return;

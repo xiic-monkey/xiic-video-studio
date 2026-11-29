@@ -316,6 +316,11 @@
 .studio-canvas .react-flow__minimap { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; }
 .studio-canvas .react-flow__controls { box-shadow: none; }
 .studio-canvas .react-flow__controls-button { color: var(--text-muted); background: var(--panel-2); border-bottom: 1px solid var(--line); }
+/* 连线：默认 1.4px 太细，不加提示根本看不出点没点上；选中态用光晕 + 加粗。 */
+.studio-canvas .react-flow__edge { cursor: pointer; }
+.studio-canvas .react-flow__edge .react-flow__edge-path { transition: filter 120ms ease; }
+.studio-canvas .react-flow__edge.is-selected .react-flow__edge-path { filter: drop-shadow(0 0 3px color-mix(in srgb, var(--mint) 55%, transparent)); }
+.studio-canvas .react-flow__edge.is-selected .react-flow__edge-text { font-weight: 600; }
 
 .inspector-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 .inspector-head h2 { margin: 2px 0 0; color: var(--text); font-size: var(--fs-lg); font-weight: 500; }
