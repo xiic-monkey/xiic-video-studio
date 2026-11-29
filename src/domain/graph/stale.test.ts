@@ -49,4 +49,21 @@ describe('computeStaleSet', () => {
     expect([...computeStaleSet(doc, ctx, new Set())].sort()).toEqual(['a', 'b', 'c']);
     expect([...computeStaleSet(doc, ctx, new Set(['b']))].sort()).toEqual(['a']);
   });
+
+  /**
+   * 有环画布上，锁定节点同样要豁免。
+   *
+   * topoSort 在有环时返回空 order，computeStaleSet 的第二层循环（另一条豁免路径）
+   * 因此完全跳过，锁定只剩第一层那一道防线。
+   * 只测无环图的话，这道防线坏了也看不出来：环里的锁定节点会被误标成「结果已过期」。
+   */
+  it('still honours pinned nodes on a board with a cycle', () => {
+    const doc = makeDoc(
+      [node('a', 'text'), node('b', 'image')],
+      [edge('e1', 'a', 'b'), edge('e2', 'b', 'a')],
+    );
+    const ctx: CacheContext = { runs: [], runtime: {}, promptHashes: {} };
+    // b 被锁定：无论画布有没有环，它都不该被标成过期。
+    expect([...computeStaleSet(doc, ctx, new Set(['b']))].sort()).toEqual(['a']);
+  });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CacheContext } from './cacheKey';
-import { computeCacheKey, selectedAssetOf } from './cacheKey';
+import { computeCacheKey, latestSucceededRun, selectedAssetOf } from './cacheKey';
 import { edge, makeDoc, node } from './testFixtures';
 import type { BoardDoc, RunRecord } from '../types';
 
@@ -73,5 +73,60 @@ describe('computeCacheKey', () => {
     };
     // 正文是剧本节点的输出，不是它的输入：回填之后不该被判成「结果已过期」。
     expect(computeCacheKey(written, 's', ctx)).toBe(before);
+  });
+
+  /**
+   * selectedAssetId / stale / pinned / draft 这些字段是「节点的产出与展示状态」，
+   * 不是它的输入：它们变了不该让缓存键跟着变。
+   *
+   * 少了这个断言，把 EXCLUDED_NODE_KEYS 清空也能全绿 —— 那会让每次选中候选图
+   * 都把节点判成「结果已过期」，用户会看到莫名其妙的过期角标。
+   */
+  it('ignores output and display fields when computing the key', () => {
+    const doc = makeDoc([node('a', 'text')], []);
+    const before = computeCacheKey(doc, 'a', ctx);
+    const decorated: BoardDoc = {
+      ...doc,
+      nodes: {
+        ...doc.nodes,
+        a: {
+          ...doc.nodes.a,
+          data: {
+            ...doc.nodes.a.data,
+            selectedAssetId: 'asset_picked',
+            previewUrl: 'blob:preview',
+            stale: true,
+            pinned: true,
+            draft: { shots: [] },
+          },
+        },
+      },
+    };
+    expect(computeCacheKey(decorated, 'a', ctx)).toBe(before);
+  });
+});
+
+describe('latestSucceededRun', () => {
+  /**
+   * 只有 succeeded 的运行才算可用产出。
+   *
+   * 少了状态过滤，一次失败的运行会被当成成功结果：上游明明没出图，
+   * 下游却以为有输入可以直接跑。
+   */
+  it('ignores runs that did not succeed', () => {
+    const runs = [
+      run({ id: 'r_failed', status: 'failed', cacheKey: 'k_failed' }),
+      run({ id: 'r_queued', status: 'queued', cacheKey: 'k_queued' }),
+      run({ id: 'r_running', status: 'running', cacheKey: 'k_running' }),
+    ];
+    expect(latestSucceededRun(runs, 'a')).toBeUndefined();
+  });
+
+  it('returns the successful run when one exists', () => {
+    const runs = [
+      run({ id: 'r_failed', status: 'failed', cacheKey: 'k_failed' }),
+      run({ id: 'r_ok', status: 'succeeded', cacheKey: 'k_ok' }),
+    ];
+    expect(latestSucceededRun(runs, 'a')?.cacheKey).toBe('k_ok');
   });
 });

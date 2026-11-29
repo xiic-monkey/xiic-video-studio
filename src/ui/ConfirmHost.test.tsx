@@ -17,6 +17,10 @@ describe('ConfirmHost', () => {
     let promise!: Promise<boolean>;
     act(() => { promise = confirmAction({ title: '删除画布', message: '确定吗？' }); });
     expect(screen.getByText('删除画布')).toBeTruthy();
+    // 无障碍标签要跟随标题：读屏用户靠它知道弹的是什么。
+    expect(screen.getByRole('dialog', { name: '删除画布' })).toBeTruthy();
+    // 正文必须显示：只有标题的话用户不知道会影响什么。
+    expect(screen.getByText('确定吗？')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '确认' }));
     await expect(promise).resolves.toBe(true);
   });

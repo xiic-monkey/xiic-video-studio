@@ -132,10 +132,56 @@ describe('boardStore 保存修订号', () => {
 
     useBoardStore.getState().undo();
     useBoardStore.getState().redo();
+    // 重做后画布内容回到最新，修订号也必须停在服务端最新的那个。
+    // 只断言 store.revision 是不够的：redo 根本不碰它，那条断言恒真。
+    expect(useBoardStore.getState().board?.revision).toBe(6);
     expect(useBoardStore.getState().revision).toBe(6);
 
     await useBoardStore.getState().flush();
     expect(saveBoard).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'board_1' }), 6);
+  });
+
+  /**
+   * 保存用的修订号必须取 store 里的那个，不能取快照里的。
+   *
+   * 快照的 revision 可能来自撤销过的旧内容，比服务端旧；
+   * 一旦拿它当 CAS 令牌，下一次保存必然撞 PRODUCTION_REVISION_CONFLICT。
+   */
+  it('always saves with the store revision, not the one inside the snapshot', async () => {
+    vi.useFakeTimers();
+    saveBoard.mockResolvedValue({ revision: 6 });
+    useBoardStore.getState().load(doc(5));
+    useBoardStore.getState().apply({ type: 'addNode', node });
+    await useBoardStore.getState().flush();
+
+    // 制造分叉：快照里的 revision 是旧的，store 里的是新的。
+    useBoardStore.setState({
+      board: { ...useBoardStore.getState().board!, revision: 2 },
+      revision: 6,
+      dirty: true,
+    });
+
+    await useBoardStore.getState().flush();
+    // 第二个参数（CAS 令牌）必须是 store 的 6，不能是快照里的 2。
+    expect(saveBoard).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'board_1' }), 6);
+  });
+
+  /**
+   * 服务端返回的修订号必须原样写回。
+   *
+   * Rust 端 save_board 里 revision = current_revision + 1，所以返回值总是 >= 1。
+   * 这里用 1 覆盖「服务端刚建好画布」的最小合法值，确认它不会被当成「没有修订号」。
+   */
+  it('keeps the revision returned by the server', async () => {
+    vi.useFakeTimers();
+    saveBoard.mockResolvedValue({ revision: 1 });
+    useBoardStore.getState().load(doc(0));
+    useBoardStore.getState().apply({ type: 'addNode', node });
+
+    await useBoardStore.getState().flush();
+
+    expect(useBoardStore.getState().board?.revision).toBe(1);
+    expect(useBoardStore.getState().revision).toBe(1);
   });
 
   it('修订冲突后重试会取最新修订号重新落库', async () => {

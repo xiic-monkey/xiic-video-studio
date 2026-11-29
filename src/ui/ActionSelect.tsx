@@ -32,7 +32,10 @@ export function ActionSelect({ label, placeholder, options, disabled, onPick }: 
       onChange={(event) => {
         const value = event.currentTarget.value;
         if (!value) return;
-        // 先重置再回调：回调可能抛错或打开确认框，DOM 必须已经回到占位态。
+        // 先重置再回调：回调可能抛错或打开确认框，重置动作不能被它打断。
+        // 注意 React 的 setState 是异步批处理的，回调执行的那一刻 DOM 还是旧值，
+        // 复位要等这次事件处理结束后重渲染才生效 —— 所以这里保证的是「不打断」，
+        // 不是「回调里立刻能读到空值」。
         setSelected('');
         onPick(value);
       }}

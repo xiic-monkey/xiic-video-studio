@@ -5,12 +5,23 @@ import { edge, makeDoc, node, videoNode } from './testFixtures';
 
 const ctx = { providers: [], styleGuide: emptyStyleGuide() };
 
+/**
+ * 断言某条问题存在，且严重级别是 error。
+ *
+ * 只比对 code 是不够的：prepareRun 只拦 severity === 'error' 的问题，
+ * 一旦某条校验从 error 降级成 warning，这条连线就能跑出去了，
+ * 而只比对 code 的断言照样通过。
+ */
+function expectError(issues: { code: string; severity: string }[], code: string) {
+  expect(issues, code).toContainEqual(expect.objectContaining({ code, severity: 'error' }));
+}
+
 describe('validateBoard', () => {
   it('reports type mismatches', () => {
     const doc = makeDoc([node('text1', 'text'), node('img', 'image')], [
       edge('e1', 'text1', 'img', 'text', 'references', 'reference_image'),
     ]);
-    expect(validateBoard(doc, ctx).map((issue) => issue.code)).toContain('GRAPH_TYPE_MISMATCH');
+    expectError(validateBoard(doc, ctx), 'GRAPH_TYPE_MISMATCH');
   });
 
   it('reports duplicate single-input edges', () => {
@@ -21,7 +32,7 @@ describe('validateBoard', () => {
         edge('e2', 't2', 'img', 'text', 'prompt', 'prompt'),
       ],
     );
-    expect(validateBoard(doc, ctx).map((issue) => issue.code)).toContain('GRAPH_SINGLE_INPUT');
+    expectError(validateBoard(doc, ctx), 'GRAPH_SINGLE_INPUT');
   });
 
   it('rejects mixing frame and reference modes', () => {
@@ -32,16 +43,34 @@ describe('validateBoard', () => {
         edge('e2', 'img2', 'vid', 'image', 'references', 'reference_image'),
       ],
     );
-    expect(validateBoard(doc, ctx).map((issue) => issue.code)).toContain('VIDEO_MODE_CONFLICT');
+    expectError(validateBoard(doc, ctx), 'VIDEO_MODE_CONFLICT');
   });
 
   it('requires a frame in firstLast mode', () => {
     const doc = makeDoc([videoNode('vid', { mode: 'firstLast', prompt: 'go' })], []);
-    expect(validateBoard(doc, ctx).map((issue) => issue.code)).toContain('PARAM_FRAME_REQUIRED');
+    expectError(validateBoard(doc, ctx), 'PARAM_FRAME_REQUIRED');
   });
 
   it('reports cycles', () => {
     const doc = makeDoc([node('a', 'text'), node('b', 'text')], [edge('ab', 'a', 'b'), edge('ba', 'b', 'a')]);
-    expect(validateBoard(doc, ctx).map((issue) => issue.code)).toContain('GRAPH_CYCLE');
+    expectError(validateBoard(doc, ctx), 'GRAPH_CYCLE');
+  });
+
+  /**
+   * 悬空连线只是提示，不该拦住运行：断掉的线用户随时可以重连。
+   * 它的 severity 必须留在 warning，否则一次误删节点就会让整张画布跑不了。
+   */
+  it('keeps a broken edge as a warning instead of blocking the board', () => {
+    const doc = makeDoc([node('a', 'text')], []);
+    const withGhost = {
+      ...doc,
+      edges: {
+        ghost: { id: 'ghost', source: 'missing', target: 'a', sourcePort: 'text', targetPort: 'prompt', role: 'prompt' as const, createdAt: '2026-10-31T00:00:00.000Z' },
+      },
+    };
+    const issues = validateBoard(withGhost, ctx);
+    const broken = issues.find((issue) => issue.code === 'GRAPH_BROKEN_EDGE');
+    expect(broken, '应报出悬空连线').toBeDefined();
+    expect(broken!.severity).toBe('warning');
   });
 });

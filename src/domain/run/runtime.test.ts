@@ -200,7 +200,14 @@ describe('buildCacheContext', () => {
   it('still records params when the model cannot be resolved', () => {
     const doc = makeDoc([videoNode('v', { duration: 9 })], []);
     const ctx = buildCacheContext({ doc, runs: [], profiles: TEST_PROFILES, hasKeys: {}, styleGuide: undefined });
-    expect(ctx.runtime.v).toEqual({ providerId: undefined, model: undefined, params: nodeParams(doc.nodes.v, 'video.generate') });
+    // 期望值写成字面量，不能用 nodeParams(...) 算出来：
+    // 那样等于自己验自己，nodeParams 一旦回归（字段改名、丢字段、取错能力），
+    // 两边会一起变，断言照样通过。
+    expect(ctx.runtime.v).toEqual({
+      providerId: undefined,
+      model: undefined,
+      params: { mode: 't2v', duration: 9, resolution: '768P', ratio: '9:16', generateAudio: false },
+    });
   });
 });
 
