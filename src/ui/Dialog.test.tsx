@@ -102,4 +102,50 @@ describe('Dialog', () => {
     expect(container.querySelector('.dialog-backdrop.is-left')).not.toBeNull();
     expect(container.querySelector('.asset-drawer.is-left')).not.toBeNull();
   });
+
+  /**
+   * 资产库抽屉里点「移除」会弹出全局确认框。
+   * 两者都是 .dialog-backdrop，如果层级写死成同一个值，
+   * DOM 里排后面的抽屉遮罩会把确认框盖死：既看不见也点不到。
+   */
+  it('后打开的弹窗层级高于先打开的', () => {
+    const { rerender } = render(
+      <Dialog open onClose={() => undefined} label="抽屉">
+        <button type="button">抽屉按钮</button>
+      </Dialog>,
+    );
+    const drawerLayer = Number((document.querySelector('.dialog-backdrop') as HTMLElement).style.zIndex);
+
+    rerender(
+      <>
+        <Dialog open onClose={() => undefined} label="抽屉">
+          <button type="button">抽屉按钮</button>
+        </Dialog>
+        <Dialog open onClose={() => undefined} label="确认框">
+          <button type="button">确认按钮</button>
+        </Dialog>
+      </>,
+    );
+    const backdrops = Array.from(document.querySelectorAll('.dialog-backdrop')) as HTMLElement[];
+    const confirmLayer = Number(backdrops[backdrops.length - 1].style.zIndex);
+    expect(confirmLayer).toBeGreaterThan(drawerLayer);
+  });
+
+  it('Esc 只关栈顶弹窗，下面那层不动', () => {
+    const onDrawerClose = vi.fn();
+    const onConfirmClose = vi.fn();
+    render(
+      <>
+        <Dialog open onClose={onDrawerClose} label="抽屉">
+          <button type="button">抽屉按钮</button>
+        </Dialog>
+        <Dialog open onClose={onConfirmClose} label="确认框">
+          <button type="button">确认按钮</button>
+        </Dialog>
+      </>,
+    );
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onConfirmClose).toHaveBeenCalledTimes(1);
+    expect(onDrawerClose).not.toHaveBeenCalled();
+  });
 });

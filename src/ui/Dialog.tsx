@@ -1,4 +1,31 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+
+/**
+ * 弹窗层级基准值。
+ *
+ * 层级必须按「打开顺序」递增，不能写死：
+ * 资产库抽屉打开后点「移除」会弹出全局确认框，两者都用同一个 z-index 时，
+ * DOM 里排后面的抽屉遮罩会把确认框盖住（确认框既看不见也点不到）。
+ */
+const LAYER_BASE = 40;
+
+/** 单调递增的层级发号器：保证新弹窗永远压住旧弹窗。 */
+let nextLayer = LAYER_BASE;
+
+/** 已打开弹窗的打开顺序，栈顶是最晚打开的那个。 */
+const openStack: number[] = [];
+let nextDialogId = 1;
+
+/**
+ * 弹窗全部关掉后把发号器归位。
+ *
+ * 不归位的话，层级会随会话时长一路涨上去，最后压过 toast 之类的固定层级。
+ * 归位后层级只在「同时打开的弹窗数」范围内浮动。
+ */
+function resetLayerIfIdle() {
+  if (openStack.length) return;
+  nextLayer = LAYER_BASE;
+}
 
 interface DialogProps {
   open: boolean;
@@ -16,14 +43,36 @@ interface DialogProps {
 /**
  * 应用内弹窗外壳。
  *
- * 统一处理三件以前分散在各对话框里的事：
+ * 统一处理四件以前分散在各对话框里的事：
  * - Esc 关闭
  * - 点击遮罩关闭（可按需关闭）
  * - 焦点陷阱：Tab 不会跑到背景内容上，关闭后焦点回到触发元素
+ * - 层级：后打开的弹窗压住先打开的，键盘只归栈顶那个
  */
 export function Dialog({ open, onClose, closeOnBackdrop = true, label, className, placement = 'center', children }: DialogProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
+  /** 本弹窗在打开栈里的序号。 */
+  const stackIdRef = useRef(0);
+  /** onClose 每次渲染都是新函数，用 ref 存住，免得键盘监听跟着重建。 */
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const [layer, setLayer] = useState(LAYER_BASE);
+
+  // 登记进打开栈并领取层级。用 layout 效果：层级要在绘制前生效，
+  // 否则新弹窗会有一帧停在旧层级上，看起来像闪了一下。
+  useLayoutEffect(() => {
+    if (!open) return;
+    const id = nextDialogId++;
+    stackIdRef.current = id;
+    openStack.push(id);
+    setLayer(++nextLayer);
+    return () => {
+      const index = openStack.indexOf(id);
+      if (index >= 0) openStack.splice(index, 1);
+      resetLayerIfIdle();
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -31,11 +80,17 @@ export function Dialog({ open, onClose, closeOnBackdrop = true, label, className
     const panel = panelRef.current;
     panel?.focus();
 
+    /** 只有栈顶弹窗才处理键盘：Esc 与焦点陷阱都归它，避免两层弹窗一起响应。 */
+    function isTopmost(): boolean {
+      return openStack[openStack.length - 1] === stackIdRef.current;
+    }
+
     function onKeyDown(event: KeyboardEvent) {
+      if (!isTopmost()) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (event.key !== 'Tab' || !panel) return;
@@ -60,7 +115,7 @@ export function Dialog({ open, onClose, closeOnBackdrop = true, label, className
       window.removeEventListener('keydown', onKeyDown, true);
       restoreRef.current?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -71,6 +126,7 @@ export function Dialog({ open, onClose, closeOnBackdrop = true, label, className
   return (
     <div
       className={`dialog-backdrop ${placement === 'left' ? 'is-left' : ''}`}
+      style={{ zIndex: layer }}
       onMouseDown={(event) => {
         if (!closeOnBackdrop) return;
         if (event.target !== event.currentTarget) return;
