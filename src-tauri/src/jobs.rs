@@ -62,11 +62,16 @@ pub fn attach_task(
         );
     }
     runs::begin_run(app, state, &run.id);
+    // 运行记录也要记住远端任务 id：草稿样片定稿时，前端靠它把 480p 样片
+    // 换成高清版本，没有它就只能重新生成一条不同的镜头。
+    let mut tracked = run.clone();
+    tracked.task_id = Some(task_id.to_string());
+    let _ = runs::save_run(state, &tracked);
     let _ = app.emit("job/updated", json!({ "id": job_id, "status": "submitted", "attempts": 0 }));
     let app = app.clone();
     let db_path = runs::db_path(state).unwrap_or_default();
     let data_dir = state.data_dir.clone();
-    let run = run.clone();
+    let run = tracked;
     let job_id = job_id.to_string();
     let task_id = task_id.to_string();
     tauri::async_runtime::spawn(async move {

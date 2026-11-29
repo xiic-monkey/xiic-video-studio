@@ -48,6 +48,36 @@ describe('供应商目录', () => {
     expect(uniqueProviderId(template.id, [])).toBe(template.id);
     expect(uniqueProviderId(template.id, [template.id])).toBe(`${template.id}-2`);
   });
+
+  it('列出 MAGI-2 的两家供应商：官方与中转', () => {
+    const templates = providerTemplates();
+    const official = templates.find((item) => item.id === 'sand-ai');
+    expect(official?.baseUrl).toBe('https://api.sand.ai');
+    expect(official?.family).toBe('magi');
+    expect(official?.models.map((item) => item.id)).toContain('magi-2');
+    expect(official?.models.find((item) => item.id === 'magi-2')?.protocol).toBe('magi-video');
+
+    const relay = templates.find((item) => item.id === 'magi-relay');
+    expect(relay?.family).toBe('magi-relay');
+    // 中转侧三个模型 id 各对应一种输入模式。
+    expect(relay?.models.map((item) => item.id)).toEqual([
+      'magi-2-text-to-video',
+      'magi-2-image-to-video',
+      'magi-2-reference-to-video',
+    ]);
+  });
+
+  it('接入 MAGI-2 后模型就绑上了对应协议', () => {
+    const official = providerTemplates().find((item) => item.id === 'sand-ai')!;
+    const created = profileFromTemplate(official, []);
+    expect(created.models.find((model) => model.id === 'magi-2')?.protocols?.['video.generate'])
+      .toBe('magi-video');
+
+    const relay = providerTemplates().find((item) => item.id === 'magi-relay')!;
+    const relayProfile = profileFromTemplate(relay, []);
+    const text = relayProfile.models.find((model) => model.id === 'magi-2-text-to-video');
+    expect(text?.protocols?.['video.generate']).toBe('magi-relay-video');
+  });
 });
 
 describe('自定义供应商', () => {

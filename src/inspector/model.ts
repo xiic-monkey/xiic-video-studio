@@ -29,7 +29,7 @@ export function pruneCommandsForMode(doc: BoardDoc, nodeId: string, mode: VideoM
 }
 
 export function candidateKind(nodeType: string): CandidateKind {
-  if (nodeType === 'video') return 'video';
+  if (nodeType === 'video' || nodeType === 'upscale') return 'video';
   if (nodeType === 'audio') return 'audio';
   if (nodeType === 'text' || nodeType === 'script') return 'text';
   return 'image';
@@ -40,6 +40,7 @@ const CAPABILITY_LABEL: Record<string, string> = {
   'image.generate': '图片生成',
   'image.edit': '图片编辑',
   'video.generate': '视频生成',
+  'video.upscale': '画质增强',
   'audio.tts': '语音合成',
 };
 

@@ -43,7 +43,7 @@ export const CUSTOM_CAPABILITIES: CustomCapabilityOption[] = [
   {
     capability: 'video.generate',
     label: '视频生成',
-    protocols: ['minimax-video', 'seedance-video'],
+    protocols: ['minimax-video', 'seedance-video', 'magi-video', 'magi-relay-video'],
     inputTransport: ['publicUrl'],
     async: true,
   },
@@ -120,7 +120,7 @@ export function protocolOptionsFor(model: ModelConfig, capability: string): Prot
 export function guessCapabilityOfModel(modelId: string): string {
   const id = modelId.toLowerCase();
   if (/tts|speech|voice|audio|talk/.test(id)) return 'audio.tts';
-  if (/video|t2v|i2v|seedance|hailuo|veo|kling|wan2/.test(id)) return 'video.generate';
+  if (/video|t2v|i2v|seedance|hailuo|veo|kling|wan2|magi/.test(id)) return 'video.generate';
   if (/image|img|flux|stable-diffusion|seedream|dall|midjourney|ideogram|banana|imagen|qwen-image/.test(id)) {
     return 'image.generate';
   }
@@ -146,6 +146,8 @@ export function guessProtocolFor(capability: string, family: ProviderFamily): Pr
     case 'video.generate':
       if (family === 'minimax') return 'minimax-video';
       if (family === 'seedance') return 'seedance-video';
+      if (family === 'magi') return 'magi-video';
+      if (family === 'magi-relay') return 'magi-relay-video';
       return undefined;
     case 'audio.tts':
       if (family === 'minimax') return 'minimax-tts';

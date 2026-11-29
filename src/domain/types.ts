@@ -128,6 +128,8 @@ export interface RunRecord {
   inputAssetIds: string[];
   outputAssetIds: string[];
   selectedAssetId?: string;
+  /** 异步任务的远端任务 id：定稿（草稿升级）要拿它去换高清版本。 */
+  taskId?: string;
   cost?: CostBreakdown;
   error?: AppError;
   /** 路由轨迹：自动模式下依次试过哪些供应商/Key，最终用了哪家。 */
@@ -184,7 +186,8 @@ export interface PriceRule {
  * 文本：openai-chat / openai-responses / anthropic-messages
  * 图片：openai-images / qwen-image / banana-image
  * 音频：openai-audio / minimax-tts / mimo-tts
- * 视频：minimax-video / seedance-video
+ * 视频：minimax-video / seedance-video / magi-video / magi-relay-video
+ * 画质增强：volc-enhance-video
  */
 export type ProtocolId =
   | 'openai-chat'
@@ -197,13 +200,17 @@ export type ProtocolId =
   | 'minimax-tts'
   | 'mimo-tts'
   | 'minimax-video'
-  | 'seedance-video';
+  | 'seedance-video'
+  | 'magi-video'
+  | 'magi-relay-video'
+  | 'volc-enhance-video';
 
 export type ModelCapabilityId =
   | 'text.chat'
   | 'image.generate'
   | 'image.edit'
   | 'video.generate'
+  | 'video.upscale'
   | 'audio.tts';
 
 export type ParamFieldType = 'text' | 'textarea' | 'number' | 'select' | 'toggle';
@@ -247,6 +254,11 @@ export interface ModelCapability {
   supportsNativeAudio?: boolean;
   /** 该能力是否接受蒙版（局部重绘）。 */
   supportsMask?: boolean;
+  /**
+   * 该能力是否支持「草稿档」：先出低分辨率样片，满意后再用样片任务 id 定稿。
+   * 目前只有 Seedance 2.5 有这个两段式流程。
+   */
+  supportsDraft?: boolean;
   durations?: { min: number; max: number; step: number };
   ratios?: string[];
   resolutions?: string[];

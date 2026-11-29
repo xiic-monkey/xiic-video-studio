@@ -87,6 +87,24 @@ export interface VideoNodeData {
   resolution: '768P' | '2K';
   aspectRatio: string;
   generateAudio: boolean;
+  /**
+   * 档位：草稿 / 成片 / 沿用草稿定稿。
+   *
+   * - draft：低成本低清样片（Seedance 2.5 专属，强制 480p）；
+   * - final：正常按当前分辨率重新生成；
+   * - finalFromDraft：拿上一次草稿的任务 id 换高清版本，构图与运动不变。
+   */
+  tier?: 'draft' | 'final' | 'finalFromDraft';
+  providerId?: string;
+  model?: string;
+}
+
+/** 画质增强（超分）节点：视频进、视频出。 */
+export interface UpscaleNodeData {
+  note: string;
+  resolution: string;
+  fps?: number;
+  bitrateLevel: string;
   providerId?: string;
   model?: string;
 }

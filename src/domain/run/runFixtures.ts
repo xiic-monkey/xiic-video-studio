@@ -90,6 +90,74 @@ export const TEST_KEYS: Record<string, boolean> = {
   'minimax-h3': true,
 };
 
+/**
+ * 支持草稿档的视频模型。
+ *
+ * 只有 Seedance 2.5 有「先出 480p 样片、满意后用样片定稿」的两段式流程，
+ * 所以草稿相关的测试都要用这份配置，不能拿别的模型凑。
+ */
+export const DRAFT_PROFILES: ProviderProfile[] = [
+  {
+    id: 'bytedance-video',
+    name: '火山方舟',
+    adapter: 'bytedance-video',
+    baseUrl: 'https://ark.cn-beijing.volces.com',
+    auth: { type: 'bearer', keyRef: 'provider/bytedance-video' },
+    enabled: true,
+    schemaVersion: 1,
+    models: [
+      {
+        id: 'doubao-seedance-2-5-260628',
+        displayName: 'Seedance 2.5',
+        capabilities: [
+          {
+            capability: 'video.generate',
+            modes: ['t2v', 'firstLast', 'reference'],
+            durations: { min: 4, max: 30, step: 1 },
+            ratios: ['16:9', '9:16'],
+            resolutions: ['480p', '720p', '1080p', '4k'],
+            maxPromptChars: 2000,
+            inputTransport: ['publicUrl'],
+            async: true,
+            supportsDraft: true,
+          },
+        ],
+      },
+    ],
+  },
+];
+
+export const DRAFT_KEYS: Record<string, boolean> = { 'bytedance-video': true };
+
+/** 画质增强供应商：火山 AI MediaKit。 */
+export const UPSCALE_PROFILES: ProviderProfile[] = [
+  {
+    id: 'volc-mediakit',
+    name: '火山 MediaKit',
+    adapter: 'custom',
+    baseUrl: 'https://mediakit.cn-beijing.volces.com',
+    auth: { type: 'bearer', keyRef: 'provider/volc-mediakit' },
+    enabled: true,
+    schemaVersion: 1,
+    models: [
+      {
+        id: 'volc-enhance-video-standard',
+        displayName: '画质增强 标准版',
+        capabilities: [
+          {
+            capability: 'video.upscale',
+            inputTransport: ['publicUrl'],
+            async: true,
+            resolutions: ['720p', '1080p', '2k', '4k'],
+          },
+        ],
+      },
+    ],
+  },
+];
+
+export const UPSCALE_KEYS: Record<string, boolean> = { 'volc-mediakit': true };
+
 export const S3_HOST = { strategy: 's3', publicBaseUrl: 'https://cdn.example' };
 
 export const testProject: StudioProject = {
@@ -133,4 +201,16 @@ export function succeededRun(nodeId: string, assetId: string, cacheKey = 'cache-
 
 export function runningRun(nodeId: string, status: RunRecord['status'] = 'running'): RunRecord {
   return { ...succeededRun(nodeId, 'asset_x'), id: `run_${nodeId}`, status };
+}
+
+/** 一次成功的草稿运行：带远端任务 id，定稿要用它换高清版本。 */
+export function draftRun(nodeId: string, taskId: string, startedAt = '2026-11-01T00:00:00.000Z'): RunRecord {
+  return {
+    ...succeededRun(nodeId, 'asset_draft'),
+    id: `run_${nodeId}_draft`,
+    taskId,
+    params: { tier: 'draft' },
+    startedAt,
+    finishedAt: '2026-11-01T00:00:05.000Z',
+  };
 }

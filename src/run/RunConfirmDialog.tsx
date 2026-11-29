@@ -8,22 +8,39 @@ const CAPABILITY_LABEL: Record<string, string> = {
   'image.generate': '图片生成',
   'image.edit': '图片编辑',
   'video.generate': '视频生成',
+  'video.upscale': '画质增强',
   'audio.tts': '语音合成',
 };
 
 const MODE_LABEL: Record<string, string> = { t2v: '文生视频', firstLast: '首尾帧', reference: '全能参考' };
 
+/** 档位标签：花钱之前要让人看清这一条是样片还是交付版本。 */
+const TIER_LABEL: Record<string, string> = {
+  draft: '草稿样片（低成本试错）',
+  final: '成片（重新生成）',
+  finalFromDraft: '成片（沿用草稿定稿）',
+};
+
 function paramLines(request: RunRequestDraft): string[] {
   const params = request.params;
   switch (request.capability) {
-    case 'video.generate':
-      return [
+    case 'video.generate': {
+      const lines = [
         `${MODE_LABEL[String(params.mode ?? '')] ?? String(params.mode ?? '')} · ${String(params.duration ?? '')} 秒 · ${String(params.resolution ?? '')} · ${String(params.ratio ?? '')}`,
         params.generateAudio ? '包含原生音频' : '不生成音频',
       ];
+      const tier = TIER_LABEL[String(params.tier ?? '')];
+      if (tier) lines.push(tier);
+      return lines;
+    }
     case 'image.generate':
     case 'image.edit':
       return [`候选 ${String(params.count ?? 1)} 张 · ${String(params.size ?? '')}`];
+    case 'video.upscale':
+      return [
+        `目标分辨率 ${String(params.resolution ?? '')}${params.fps ? ` · ${String(params.fps)}fps` : ' · 保持原片帧率'}`,
+        `码率档 ${String(params.bitrateLevel ?? '')}`,
+      ];
     case 'audio.tts':
       return [`音色 ${String(params.voice ?? '')} · ${String(params.format ?? '')} · ${[...String(params.text ?? '')].length} 字符`];
     case 'text.chat':

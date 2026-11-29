@@ -3,6 +3,8 @@ import type { BoardNode, RunRecord } from '../domain/types';
 const MODE_LABEL: Record<string, string> = {
   t2v: '文生视频', firstLast: '首尾帧', reference: '全能参考',
   generate: '生成', rewrite: '改写',
+  // 视频档位：草稿是低成本样片，定稿是交付版本。
+  draft: '草稿档', final: '成片', finalFromDraft: '沿用草稿定稿',
 };
 
 export function summarizeNode(node: BoardNode, max = 96): string {

@@ -7,7 +7,7 @@ describe('node definitions', () => {
       .toEqual([
         'audio', 'audio_source', 'character', 'continuity', 'coverage', 'expression', 'group', 'image',
         'image_source', 'inpaint', 'note', 'redraw', 'script', 'storyboard', 'text', 'text_source',
-        'turnaround', 'variant', 'video', 'video_source',
+        'turnaround', 'upscale', 'variant', 'video', 'video_source',
       ]);
   });
 
@@ -102,5 +102,22 @@ describe('node definitions', () => {
     const textOut = getNodeDefinition('text')!.outputs[0];
     expect(edgeRoleFor(imageOut, start)).toBe('first_frame');
     expect(edgeRoleFor(textOut, prompt)).toBe('prompt');
+  });
+});
+
+describe('画质增强节点', () => {
+  it('视频进、视频出，跑的是超分能力', () => {
+    const def = getNodeDefinition('upscale')!;
+    expect(def.inputs.map((port) => [port.key, port.dataType, port.required])).toEqual([
+      ['source', 'video', true],
+    ]);
+    expect(def.outputs.map((port) => [port.key, port.dataType])).toEqual([['video', 'video']]);
+    expect(def.actions).toEqual([{ key: 'enhance', label: '增强画质', capability: 'video.upscale' }]);
+  });
+
+  it('默认目标是 1080p，帧率留空表示保持原片', () => {
+    const node = createNode('upscale', { x: 0, y: 0 });
+    expect(node.data.resolution).toBe('1080p');
+    expect(node.data.fps).toBeUndefined();
   });
 });

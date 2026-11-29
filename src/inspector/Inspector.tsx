@@ -4,6 +4,7 @@ import { createNode, getNodeDefinition } from '../domain/nodes/definitions';
 import { isMaskNode, maskAssetIdOf, sourceAssetIdOf } from '../domain/nodes/mask';
 import { referenceIdsOf, splitLayoutFor, SPLITTABLE_NODES, viewsOf } from '../domain/nodes/sheet';
 import { fieldDefsFor } from '../domain/providers/routing';
+import { catalogCapability } from '../domain/providers/catalog';
 import type { FieldDef } from '../domain/nodes/types';
 import { nodeIssues } from '../domain/graph/validate';
 import { selectedAssetOf } from '../domain/graph/cacheKey';
@@ -170,6 +171,25 @@ export function Inspector() {
       const mode = value as 't2v' | 'firstLast' | 'reference';
       const commands = board ? pruneCommandsForMode(board, activeNode.id, mode) : [];
       if (commands.length) useBoardStore.getState().applyMany(commands);
+      return;
+    }
+    if (activeNode.type === 'video' && field.key === 'tier') {
+      // 档位和分辨率是绑死的：草稿只能 480p，定稿只能 1080p/4k。
+      // 选档位时顺手把分辨率带上，省得运行前再撞一次报错。
+      const tier = String(value);
+      const patch: Record<string, unknown> = { tier };
+      const allowed = selectedChoice && capability
+        ? catalogCapability(selectedChoice.modelId, capability)?.resolutions
+        : undefined;
+      const pick = (candidates: string[]) => candidates.find((item) => !allowed || allowed.includes(item));
+      if (tier === 'draft') {
+        const resolution = pick(['480p']);
+        if (resolution) patch.resolution = resolution;
+      } else if (tier === 'finalFromDraft') {
+        const resolution = pick(['1080p', '4k']);
+        if (resolution) patch.resolution = resolution;
+      }
+      useBoardStore.getState().apply({ type: 'setNodeData', nodeId: activeNode.id, patch }, options);
       return;
     }
     useBoardStore.getState().apply({ type: 'setNodeData', nodeId: activeNode.id, patch: { [field.key]: value } }, options);

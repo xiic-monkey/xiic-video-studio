@@ -27,6 +27,9 @@ const PROTOCOL_CAPABILITIES: Record<ProtocolId, string[]> = {
   'mimo-tts': ['audio.tts'],
   'minimax-video': ['video.generate'],
   'seedance-video': ['video.generate'],
+  'magi-video': ['video.generate'],
+  'magi-relay-video': ['video.generate'],
+  'volc-enhance-video': ['video.upscale'],
 };
 
 /** 协议对应的主能力：目录外的模型只有协议时，用它推断能力。 */
@@ -43,6 +46,8 @@ export function capabilitiesOfProtocol(protocol: ProtocolId): string[] {
 function familyOfProtocols(protocols: ProtocolId[]): ProviderFamily {
   if (protocols.includes('minimax-video') || protocols.includes('minimax-tts')) return 'minimax';
   if (protocols.includes('seedance-video')) return 'seedance';
+  if (protocols.includes('magi-video')) return 'magi';
+  if (protocols.includes('magi-relay-video')) return 'magi-relay';
   if (protocols.includes('qwen-image')) return 'qwen';
   if (protocols.includes('banana-image')) return 'gemini';
   if (protocols.includes('mimo-tts')) return 'mimo';

@@ -9,7 +9,7 @@ import { capabilityOf, estimateCost } from '../providers/capabilities';
 import { catalogParamOptions } from '../providers/catalog';
 import { compilePrompt } from '../prompts/compile';
 import { validateBoard } from '../graph/validate';
-import { buildCacheContext, nodeParams, resolveModel, runCapability } from './runtime';
+import { buildCacheContext, nodeParams, resolveModel, runCapability, tierOf, DRAFT_RESOLUTION, FINAL_FROM_DRAFT_RESOLUTIONS, latestDraftTaskId } from './runtime';
 import type {
   AssetRef, BoardDoc, BoardEdge, CostEstimate, DataType, ModelCapability, PromptSnapshot,
   ProviderProfile, RunRecord, StudioProject,
@@ -257,7 +257,9 @@ export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps): Pr
     issues.push(error('PROMPT_MISSING_VARIABLE', `提示词变量没有来源：${snapshot.missingVariables.join('、')}`));
   }
   const finalText = snapshot.text.trim();
-  if (!finalText) issues.push(error('PARAM_PROMPT_EMPTY', '提示词为空，请填写或连接上游文本节点'));
+  // 画质增强没有提示词：它处理一条已经存在的视频，只改清晰度。
+  const needsPrompt = capability !== 'video.upscale';
+  if (needsPrompt && !finalText) issues.push(error('PARAM_PROMPT_EMPTY', '提示词为空，请填写或连接上游文本节点'));
   const chars = [...finalText].length;
   if (limit?.maxPromptChars && chars > limit.maxPromptChars) {
     issues.push(error('PARAM_PROMPT_TOO_LONG', `提示词 ${chars} 字符，超过模型上限 ${limit.maxPromptChars}`));
@@ -266,7 +268,7 @@ export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps): Pr
   const params = nodeParams(node, capability, {
     id: resolved.modelId,
     capability: resolved.capability,
-  });
+  }, { runs: deps.runs });
   // 节点里写的系统提示在前，上游带来的系统提示在后（不再整段覆盖本地的）。
   const localSystem = String(params.system ?? '').trim();
   const upstreamSystem = String(variables.system ?? '').trim();
@@ -307,6 +309,35 @@ export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps): Pr
     }
     if (params.generateAudio && limit?.supportsNativeAudio === false) {
       issues.push(error('PARAM_MODE_UNSUPPORTED', `${resolved.modelName} 不支持生成原生音频`));
+    }
+
+    // 档位校验：草稿与定稿是接口层面两套参数组合，错配会被上游直接拒绝，
+    // 在这里拦住才能给出人话提示。
+    const tier = tierOf(node);
+    if (tier !== 'final') {
+      if (!limit?.supportsDraft) {
+        issues.push(error('CAP_DRAFT_UNSUPPORTED', `${resolved.modelName} 不支持草稿档，只有 Seedance 2.5 可以先出样片再定稿`));
+      } else if (tier === 'draft') {
+        if (resolution !== DRAFT_RESOLUTION) {
+          issues.push(error('PARAM_RESOLUTION_UNSUPPORTED', `草稿档只能出 ${DRAFT_RESOLUTION} 样片，请把分辨率改成 ${DRAFT_RESOLUTION}`));
+        }
+      } else {
+        if (!latestDraftTaskId(nodeId, deps.runs)) {
+          issues.push(error('PARAM_DRAFT_MISSING', '还没有可用的草稿样片：先用「草稿」档跑一次，满意后再定稿'));
+        }
+        if (!FINAL_FROM_DRAFT_RESOLUTIONS.includes(resolution)) {
+          issues.push(error('PARAM_RESOLUTION_UNSUPPORTED', `定稿分辨率需为 ${FINAL_FROM_DRAFT_RESOLUTIONS.join(' 或 ')}`));
+        }
+      }
+    }
+  }
+
+  if (capability === 'video.upscale') {
+    // 超分目标分辨率要跟着所选模型走：不同档位支持的规格不一样。
+    const allowed = limit?.resolutions ?? catalogParamOptions(resolved.modelId, capability, 'resolution')?.map((option) => option.value);
+    const resolution = String(params.resolution ?? '');
+    if (allowed && !allowed.includes(resolution)) {
+      issues.push(error('PARAM_RESOLUTION_UNSUPPORTED', `${resolved.modelName} 不支持目标分辨率 ${resolution || '空'}`));
     }
   }
 

@@ -24,11 +24,12 @@ import * as clipboard from './clipboard';
 /**
  * 节点类型分组。
  *
- * 16 种节点平铺在一条工具栏上，1080px 窗口下必然拥挤。
- * 按「生成 / 角色 / 镜头 / 辅助」分组后，工具栏只剩四个入口。
+ * 二十来种节点平铺在一条工具栏上，1080px 窗口下必然拥挤。
+ * 按「生成 / 成片 / 角色 / 镜头 / 素材 / 辅助」分组后，工具栏只剩六个入口。
  */
 const NODE_GROUPS = [
   { id: 'generate', label: '生成', types: ['text', 'image', 'video', 'audio', 'script'] },
+  { id: 'finish', label: '成片', types: ['upscale'] },
   { id: 'character', label: '角色', types: ['character', 'expression', 'variant', 'turnaround'] },
   { id: 'shot', label: '镜头', types: ['storyboard', 'coverage', 'continuity', 'redraw', 'inpaint'] },
   { id: 'source', label: '素材', types: ['image_source', 'video_source', 'audio_source', 'text_source'] },

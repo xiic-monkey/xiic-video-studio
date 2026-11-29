@@ -60,9 +60,33 @@ export function VideoBody({ node, run }: BodyProps) {
       <p className="flow-quote">{summarizeNode(node)}</p>
       <Meta items={[
         modeLabel(node.data.mode),
+        // 档位不是模式，但同样决定这一条片子是什么身份，一并显示。
+        modeLabel(node.data.tier ?? 'final'),
         `${Number(node.data.duration ?? 0)}s`,
         String(node.data.resolution ?? ''),
         String(node.data.aspectRatio ?? ''),
+      ]} />
+    </div>
+  );
+}
+
+/**
+ * 画质增强节点：视频进视频出。
+ *
+ * 卡片上最该看见的是「目标规格」和「这是处理结果不是新生成」，
+ * 所以不放提示词那套摘要，直接摆规格。
+ */
+export function UpscaleBody({ node, run }: BodyProps) {
+  const url = useAssetUrl(outputAssetId(run));
+  return (
+    <div className="flow-body">
+      {url
+        ? <video className="flow-media" src={url} muted playsInline preload="metadata" />
+        : <div className="flow-media flow-media-empty"><span>待增强</span></div>}
+      <Meta items={[
+        `目标 ${String(node.data.resolution ?? '')}`,
+        node.data.fps ? `${Number(node.data.fps)}fps` : undefined,
+        String(node.data.note ?? ''),
       ]} />
     </div>
   );
@@ -426,6 +450,7 @@ export const BODIES: Record<string, NodeBody> = {
   text: TextBody,
   image: ImageBody,
   video: VideoBody,
+  upscale: UpscaleBody,
   audio: AudioBody,
   script: ScriptBody,
   note: NoteBody,

@@ -3,7 +3,7 @@ import type { BoardNode, EdgeRole, ProviderProfile } from '../types';
 import type {
   AudioNodeData, BusinessNodeData, CharacterNodeData, FieldDef, GroupNodeData, ImageNodeData,
   InpaintNodeData, Issue, NodeContext, NodeDefinition, NoteNodeData, PortDef, ScriptNodeData,
-  StoryboardNodeData, TextNodeData, VideoNodeData,
+  StoryboardNodeData, TextNodeData, UpscaleNodeData, VideoNodeData,
 } from './types';
 
 const DEFAULT_ROLE: Record<string, EdgeRole> = {
@@ -105,9 +105,18 @@ function videoNode(): NodeDefinition<VideoNodeDefaults> {
         { label: '自适应', value: 'adaptive' },
       ] },
       { key: 'generateAudio', label: '生成原生音频', type: 'toggle' },
+      {
+        key: 'tier', label: '档位', type: 'select',
+        options: [
+          { label: '草稿（低成本样片）', value: 'draft' },
+          { label: '成片（重新生成）', value: 'final' },
+          { label: '成片（沿用草稿定稿）', value: 'finalFromDraft' },
+        ],
+        help: '草稿档只有 Seedance 2.5 支持：先出 480p 样片，满意后沿用样片定稿，构图不变',
+      },
     ],
     createDefaults: () => ({
-      prompt: '', negative: '', mode: 't2v', duration: 6, aspectRatio: '9:16',
+      prompt: '', negative: '', mode: 't2v', duration: 6, aspectRatio: '9:16', tier: 'final',
     }),
     validate: (node) => {
       const issues: Issue[] = [];
@@ -119,6 +128,41 @@ function videoNode(): NodeDefinition<VideoNodeDefaults> {
       return issues;
     },
     actions: [{ key: 'generate', label: '生成视频', capability: 'video.generate' }],
+  };
+}
+
+/**
+ * 画质增强（超分）节点。
+ *
+ * 视频进、视频出：它不改内容，只把已经定下来的画面变清晰。
+ * 典型用法是「480p 草稿预演 → 满意后增强到 1080p 交付」。
+ *
+ * 输入端口用 reference_video 角色：网关按角色取待增强的视频地址，
+ * 跟「参考视频」共用同一条素材通路，但语义上不是参考素材而是被处理对象。
+ */
+function upscaleNode(): NodeDefinition<UpscaleNodeData> {
+  return {
+    type: 'upscale', typeVersion: 1, title: '画质增强 / 超分', category: 'media',
+    inputs: [
+      { key: 'source', label: '待增强视频', dataType: 'video', role: 'reference_video', required: true },
+    ],
+    outputs: [{ key: 'video', label: '视频', dataType: 'video' }],
+    fields: [
+      { key: 'resolution', label: '目标分辨率', type: 'select', options: [
+        { label: '720p', value: '720p' }, { label: '1080p', value: '1080p' },
+        { label: '2K', value: '2k' }, { label: '4K', value: '4k' },
+      ] },
+      { key: 'fps', label: '目标帧率（留空=保持原片）', type: 'number', min: 15, max: 120, step: 1 },
+      { key: 'bitrateLevel', label: '码率档', type: 'select', options: [
+        { label: '低（体积小）', value: 'low' },
+        { label: '中', value: 'medium' },
+        { label: '高（画质优先）', value: 'high' },
+      ] },
+      { key: 'note', label: '说明', type: 'text', placeholder: '这条视频要增强到什么程度' },
+    ],
+    createDefaults: () => ({ note: '', resolution: '1080p', bitrateLevel: 'medium' }),
+    validate: () => [],
+    actions: [{ key: 'enhance', label: '增强画质', capability: 'video.upscale' }],
   };
 }
 
@@ -524,6 +568,7 @@ const registry = new Map<string, NodeDefinition<any>>([
   ['text', textNode()],
   ['image', imageNode()],
   ['video', videoNode()],
+  ['upscale', upscaleNode()],
   ['audio', audioNode()],
   ['script', scriptNode()],
   ['image_source', sourceNode('image')],

@@ -13,6 +13,8 @@ export type ProviderFamily =
   | 'minimax'     // MiniMax：官方视频 / 语音协议
   | 'qwen'        // 阿里百炼：万相图片协议
   | 'seedance'    // 火山方舟：Seedance 视频协议
+  | 'magi'        // Sand.ai：MAGI-2 方舟 Ark 兼容视频协议
+  | 'magi-relay'  // MAGI-2 中转：统一异步视频协议
   | 'mimo';       // 小米 MiMo：MiMo 语音协议
 
 /** 供应商分类：目录弹窗按它分组显示。 */
@@ -259,6 +261,18 @@ export const PROVIDER_TEMPLATES: ProviderTemplate[] = [
     models: [],
   },
   {
+    id: 'sand-ai',
+    name: 'Sand.ai',
+    baseUrl: 'https://api.sand.ai',
+    authType: 'bearer',
+    family: 'magi',
+    category: 'official',
+    note: 'MAGI-2 官方平台，走方舟 Ark 兼容端点。商用权限目前是邀请制，自助充值也未开放。',
+    models: [
+      { id: 'magi-2', protocol: 'magi-video', capability: 'video.generate', displayName: 'MAGI-2' },
+    ],
+  },
+  {
     id: 'baidu-qianfan',
     name: '百度千帆',
     baseUrl: 'https://qianfan.baidubce.com/v2',
@@ -408,5 +422,19 @@ export const PROVIDER_TEMPLATES: ProviderTemplate[] = [
     category: 'aggregator',
     note: '聚合平台，模型较多，建议接入后用「获取模型列表」挑。',
     models: [],
+  },
+  {
+    id: 'magi-relay',
+    name: 'MAGI-2 中转',
+    baseUrl: 'https://api.seedrouter.ai',
+    authType: 'bearer',
+    family: 'magi-relay',
+    category: 'aggregator',
+    note: 'MAGI-2 中转站，统一异步视频接口。文生 / 图生 / 全能参考分成三个模型 id，按需要接。',
+    models: [
+      { id: 'magi-2-text-to-video', protocol: 'magi-relay-video', capability: 'video.generate', displayName: 'MAGI-2 文生视频' },
+      { id: 'magi-2-image-to-video', protocol: 'magi-relay-video', capability: 'video.generate', displayName: 'MAGI-2 图生视频' },
+      { id: 'magi-2-reference-to-video', protocol: 'magi-relay-video', capability: 'video.generate', displayName: 'MAGI-2 全能参考' },
+    ],
   },
 ];

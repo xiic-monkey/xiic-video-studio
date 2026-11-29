@@ -6,6 +6,8 @@ export const PROTOCOL_IDS: ProtocolId[] = [
   'openai-images', 'qwen-image', 'banana-image',
   'openai-audio', 'minimax-tts', 'mimo-tts',
   'minimax-video', 'seedance-video',
+  'magi-video', 'magi-relay-video',
+  'volc-enhance-video',
 ];
 
 const PROTOCOL_LABELS: Record<ProtocolId, string> = {
@@ -20,6 +22,9 @@ const PROTOCOL_LABELS: Record<ProtocolId, string> = {
   'mimo-tts': 'MiMo 语音合成',
   'minimax-video': 'MiniMax 视频',
   'seedance-video': 'Seedance 视频',
+  'magi-video': 'MAGI-2 视频（Ark 兼容）',
+  'magi-relay-video': 'MAGI-2 视频（中转）',
+  'volc-enhance-video': '火山画质增强',
 };
 
 /** 协议的中文标签。 */
@@ -143,6 +148,35 @@ const VIDEO_PARAMS: ParamDef[] = [
   { key: 'generateAudio', label: '生成原生音频', type: 'toggle', default: false },
 ];
 
+/**
+ * 画质增强（超分）参数。
+ *
+ * fps 不给默认值：不填就是「保持原片帧率」，填了才下发。
+ * resolution 只列放大档：降档不是超分节点的用途。
+ */
+const UPSCALE_PARAMS: ParamDef[] = [
+  {
+    key: 'resolution', label: '目标分辨率', type: 'select',
+    options: [
+      { label: '720p', value: '720p' },
+      { label: '1080p', value: '1080p' },
+      { label: '2K', value: '2k' },
+      { label: '4K', value: '4k' },
+    ],
+    default: '1080p',
+  },
+  { key: 'fps', label: '目标帧率（留空=保持原片）', type: 'number', min: 15, max: 120, step: 1 },
+  {
+    key: 'bitrateLevel', label: '码率档', type: 'select',
+    options: [
+      { label: '低（体积小）', value: 'low' },
+      { label: '中', value: 'medium' },
+      { label: '高（画质优先）', value: 'high' },
+    ],
+    default: 'medium',
+  },
+];
+
 const AUDIO_PARAMS: ParamDef[] = [
   { key: 'voice', label: '音色', type: 'text', default: 'male-qn-qingse' },
   {
@@ -200,6 +234,36 @@ const SEEDANCE_PARAMS: ParamDef[] = [
     default: 'auto',
     help: '视频编辑/视频延长需要接入参考视频；首尾帧任务会自动改用自适应比例。',
   },
+];
+
+/**
+ * MAGI-2 的画面比例。
+ *
+ * 与 Seedance 有一处关键差异：MAGI-2 **没有 adaptive 这一档**，
+ * 首尾帧任务也要如实发用户选的比例。目录里多列一档，适配器就会
+ * 把一个接口不认的值发出去。
+ */
+const MAGI_RATIOS = ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16'];
+
+/**
+ * MAGI-2 的参数。
+ *
+ * 只有 1080p 一档分辨率，时长 4–30 秒，音画是同一次生成出来的
+ * （原生音频默认开）。没有任务类型参数：MAGI-2 不支持编辑 / 延长。
+ */
+const MAGI_PARAMS: ParamDef[] = [
+  { key: 'duration', label: '时长（秒）', type: 'number', min: 4, max: 30, step: 1, default: 5 },
+  {
+    key: 'resolution', label: '分辨率', type: 'select',
+    options: [{ label: '1080p', value: '1080p' }],
+    default: '1080p',
+  },
+  {
+    key: 'aspectRatio', label: '画面比例', type: 'select',
+    options: RATIO_OPTIONS(MAGI_RATIOS),
+    default: '9:16',
+  },
+  { key: 'generateAudio', label: '生成原生音频', type: 'toggle', default: true },
 ];
 
 /**
@@ -649,6 +713,9 @@ export const CATALOG: CatalogModel[] = [
         maxPromptChars: 2000,
         inputTransport: ['publicUrl'],
         async: true,
+        // 草稿档：先出 480p 样片，满意后用样片任务 id 换 1080p/4k 定稿。
+        // 2.0 没有这个两段式流程。
+        supportsDraft: true,
         protocols: ['seedance-video'],
       },
     ],
@@ -687,6 +754,8 @@ export const CATALOG: CatalogModel[] = [
         maxPromptChars: 2000,
         inputTransport: ['publicUrl'],
         async: true,
+        // 2.0 没有草稿档：先出样片再定稿这套流程是 2.5 才有的。
+        supportsDraft: false,
         protocols: ['seedance-video'],
       },
     ],
@@ -702,6 +771,130 @@ export const CATALOG: CatalogModel[] = [
     },
     suggestedProviders: [
       { name: '火山方舟', baseUrl: 'https://ark.cn-beijing.volces.com', protocol: 'seedance-video' },
+    ],
+  },
+  {
+    // MAGI-2 官方版：走方舟 Ark 兼容端点，一个模型覆盖三种输入模式，
+    // 首尾帧 / 全能参考靠 content 里的 role 区分。
+    id: 'magi-2',
+    displayName: 'MAGI-2',
+    vendor: 'Sand.ai',
+    capabilities: [
+      {
+        capability: 'video.generate',
+        modes: ['t2v', 'firstLast', 'reference'],
+        // 单次请求最多 20 份参考素材：10 张图、5 段视频、5 段音频。
+        maxReferenceImages: 10,
+        maxReferenceVideos: 5,
+        maxReferenceAudios: 5,
+        supportsFirstFrame: true,
+        supportsLastFrame: true,
+        supportsNativeAudio: true,
+        durations: { min: 4, max: 30, step: 1 },
+        ratios: [...MAGI_RATIOS],
+        resolutions: ['1080p'],
+        maxPromptChars: 15000,
+        inputTransport: ['publicUrl'],
+        async: true,
+        protocols: ['magi-video'],
+      },
+    ],
+    params: [...MAGI_PARAMS],
+    defaults: {
+      submitPath: '/compatible/ark/api/v3/contents/generations/tasks',
+      pollPath: '/compatible/ark/api/v3/contents/generations/tasks/{task_id}',
+    },
+    suggestedProviders: [
+      { name: 'Sand.ai', baseUrl: 'https://api.sand.ai', protocol: 'magi-video' },
+    ],
+  },
+  {
+    // 中转版文生视频：只接受提示词，不接受任何素材。
+    id: 'magi-2-text-to-video',
+    displayName: 'MAGI-2 文生视频',
+    vendor: 'MAGI-2 中转',
+    capabilities: [
+      {
+        capability: 'video.generate',
+        modes: ['t2v'],
+        supportsNativeAudio: true,
+        durations: { min: 4, max: 30, step: 1 },
+        ratios: [...MAGI_RATIOS],
+        resolutions: ['1080p'],
+        maxPromptChars: 15000,
+        inputTransport: ['publicUrl'],
+        async: true,
+        protocols: ['magi-relay-video'],
+      },
+    ],
+    params: [...MAGI_PARAMS],
+    defaults: {
+      submitPath: '/v1/videos/generations',
+      pollPath: '/v1/tasks/{task_id}',
+    },
+    suggestedProviders: [
+      { name: 'MAGI-2 中转', baseUrl: 'https://api.seedrouter.ai', protocol: 'magi-relay-video' },
+    ],
+  },
+  {
+    // 中转版图生视频：首帧 / 首尾帧，最多 2 张图。
+    id: 'magi-2-image-to-video',
+    displayName: 'MAGI-2 图生视频',
+    vendor: 'MAGI-2 中转',
+    capabilities: [
+      {
+        capability: 'video.generate',
+        modes: ['firstLast'],
+        supportsFirstFrame: true,
+        supportsLastFrame: true,
+        supportsNativeAudio: true,
+        durations: { min: 4, max: 30, step: 1 },
+        ratios: [...MAGI_RATIOS],
+        resolutions: ['1080p'],
+        maxPromptChars: 15000,
+        inputTransport: ['publicUrl'],
+        async: true,
+        protocols: ['magi-relay-video'],
+      },
+    ],
+    params: [...MAGI_PARAMS],
+    defaults: {
+      submitPath: '/v1/videos/generations',
+      pollPath: '/v1/tasks/{task_id}',
+    },
+    suggestedProviders: [
+      { name: 'MAGI-2 中转', baseUrl: 'https://api.seedrouter.ai', protocol: 'magi-relay-video' },
+    ],
+  },
+  {
+    // 中转版全能参考：图 / 视频 / 音频三类素材。
+    id: 'magi-2-reference-to-video',
+    displayName: 'MAGI-2 全能参考',
+    vendor: 'MAGI-2 中转',
+    capabilities: [
+      {
+        capability: 'video.generate',
+        modes: ['reference'],
+        maxReferenceImages: 10,
+        maxReferenceVideos: 5,
+        maxReferenceAudios: 5,
+        supportsNativeAudio: true,
+        durations: { min: 4, max: 30, step: 1 },
+        ratios: [...MAGI_RATIOS],
+        resolutions: ['1080p'],
+        maxPromptChars: 15000,
+        inputTransport: ['publicUrl'],
+        async: true,
+        protocols: ['magi-relay-video'],
+      },
+    ],
+    params: [...MAGI_PARAMS],
+    defaults: {
+      submitPath: '/v1/videos/generations',
+      pollPath: '/v1/tasks/{task_id}',
+    },
+    suggestedProviders: [
+      { name: 'MAGI-2 中转', baseUrl: 'https://api.seedrouter.ai', protocol: 'magi-relay-video' },
     ],
   },
   {
@@ -755,6 +948,83 @@ export const CATALOG: CatalogModel[] = [
       { name: '小米 MiMo', baseUrl: 'https://api.xiaomimimo.com', protocol: 'mimo-tts' },
     ],
   },
+  /*
+   * 画质增强（超分）三个档位。
+   *
+   * 官方定位就是「先低清生成、后画质增强」：低成本试错只跑 480p，
+   * 定稿时再增强到 1080p。三档的区别在算法强度与处理速度：
+   * 极速版（RTF≈3）适合批量，专业版算法最强但最慢（RTF 15–20）。
+   */
+  {
+    id: 'volc-enhance-video-standard',
+    displayName: '画质增强 标准版',
+    vendor: '火山引擎',
+    capabilities: [
+      {
+        capability: 'video.upscale',
+        inputTransport: ['publicUrl'],
+        async: true,
+        resolutions: ['720p', '1080p', '2k', '4k'],
+        protocols: ['volc-enhance-video'],
+      },
+    ],
+    params: [...UPSCALE_PARAMS],
+    defaults: {
+      submitPath: '/api/v1/tools/enhance-video',
+      pollPath: '/api/v1/tasks/{task_id}',
+      toolVersion: 'standard',
+      // AIGC 场景模板：短剧、广告这类 AI 生成内容用它。
+      scene: 'aigc',
+    },
+    suggestedProviders: [
+      { name: '火山 MediaKit', baseUrl: 'https://mediakit.cn-beijing.volces.com', protocol: 'volc-enhance-video' },
+    ],
+  },
+  {
+    id: 'volc-enhance-video-professional',
+    displayName: '画质增强 专业版',
+    vendor: '火山引擎',
+    capabilities: [
+      {
+        capability: 'video.upscale',
+        inputTransport: ['publicUrl'],
+        async: true,
+        resolutions: ['720p', '1080p', '2k', '4k'],
+        protocols: ['volc-enhance-video'],
+      },
+    ],
+    params: [...UPSCALE_PARAMS],
+    defaults: {
+      submitPath: '/api/v1/tools/enhance-video',
+      pollPath: '/api/v1/tasks/{task_id}',
+      toolVersion: 'professional',
+    },
+    suggestedProviders: [
+      { name: '火山 MediaKit', baseUrl: 'https://mediakit.cn-beijing.volces.com', protocol: 'volc-enhance-video' },
+    ],
+  },
+  {
+    id: 'volc-enhance-video-fast',
+    displayName: '画质增强 极速版',
+    vendor: '火山引擎',
+    capabilities: [
+      {
+        capability: 'video.upscale',
+        inputTransport: ['publicUrl'],
+        async: true,
+        resolutions: ['720p', '1080p', '2k', '4k'],
+        protocols: ['volc-enhance-video'],
+      },
+    ],
+    params: [...UPSCALE_PARAMS],
+    defaults: {
+      submitPath: '/api/v1/tools/enhance-video-fast',
+      pollPath: '/api/v1/tasks/{task_id}',
+    },
+    suggestedProviders: [
+      { name: '火山 MediaKit', baseUrl: 'https://mediakit.cn-beijing.volces.com', protocol: 'volc-enhance-video' },
+    ],
+  },
 ];
 
 /** 按 id 取目录条目。 */
@@ -785,6 +1055,8 @@ function genericParams(capability: string): ParamDef[] {
       return [...IMAGE_PARAMS];
     case 'video.generate':
       return [...VIDEO_PARAMS];
+    case 'video.upscale':
+      return [...UPSCALE_PARAMS];
     case 'audio.tts':
       return [...AUDIO_PARAMS];
     default:

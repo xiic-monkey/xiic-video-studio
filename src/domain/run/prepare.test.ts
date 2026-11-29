@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { ProviderProfile } from '../types';
 import { edge, makeDoc, node, videoNode } from '../graph/testFixtures';
 import {
-  S3_HOST, TEST_KEYS, TEST_PROFILES, assetRef, succeededRun, testProject,
+  DRAFT_KEYS, DRAFT_PROFILES, S3_HOST, TEST_KEYS, TEST_PROFILES, UPSCALE_KEYS, UPSCALE_PROFILES,
+  assetRef, draftRun, succeededRun, testProject,
 } from './runFixtures';
 import { inboundTextAssetIds, prepareRun, type PrepareDeps } from './prepare';
 
@@ -545,5 +546,111 @@ describe('inboundTextAssetIds', () => {
     const runs = [succeededRun('t', 'asset_text'), succeededRun('a', 'asset_img')];
     const assets = { asset_img: assetRef('asset_img', 'image', 'image/png') };
     expect(inboundTextAssetIds(doc, 'i', runs, assets)).toEqual(['asset_text']);
+  });
+});
+
+describe('草稿档与定稿', () => {
+  it('草稿档要求模型支持，且分辨率必须是 480p', () => {
+    const doc = makeDoc([videoNode('v', { tier: 'draft', resolution: '480p' })], []);
+    const outcome = prepareRun(doc, 'v', deps({
+      profiles: DRAFT_PROFILES, hasKeys: DRAFT_KEYS,
+    }));
+    if (!outcome.ok) throw new Error(outcome.issues.map((issue) => issue.message).join('；'));
+    expect(outcome.request.params.draft).toBe(true);
+    expect(outcome.request.params.resolution).toBe('480p');
+  });
+
+  it('草稿档分辨率不对时报错并说清要改成 480p', () => {
+    const doc = makeDoc([videoNode('v', { tier: 'draft', resolution: '720p' })], []);
+    const outcome = prepareRun(doc, 'v', deps({
+      profiles: DRAFT_PROFILES, hasKeys: DRAFT_KEYS,
+    }));
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.issues.map((issue) => issue.code)).toContain('PARAM_RESOLUTION_UNSUPPORTED');
+      expect(outcome.issues[0].message).toContain('480p');
+    }
+  });
+
+  it('模型不支持草稿档时直接拦下', () => {
+    const doc = makeDoc([videoNode('v', { tier: 'draft', resolution: '480p' })], []);
+    const outcome = prepareRun(doc, 'v', deps({
+      profiles: TEST_PROFILES, hasKeys: TEST_KEYS,
+    }));
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.issues.map((issue) => issue.code)).toContain('CAP_DRAFT_UNSUPPORTED');
+  });
+
+  it('定稿档没有草稿样片时报错', () => {
+    const doc = makeDoc([videoNode('v', { tier: 'finalFromDraft', resolution: '1080p' })], []);
+    const outcome = prepareRun(doc, 'v', deps({
+      profiles: DRAFT_PROFILES, hasKeys: DRAFT_KEYS,
+    }));
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.issues.map((issue) => issue.code)).toContain('PARAM_DRAFT_MISSING');
+  });
+
+  it('定稿档沿用草稿样片的任务 id', () => {
+    const doc = makeDoc([videoNode('v', { tier: 'finalFromDraft', resolution: '1080p' })], []);
+    const outcome = prepareRun(doc, 'v', deps({
+      profiles: DRAFT_PROFILES, hasKeys: DRAFT_KEYS,
+      runs: [draftRun('v', 'task-1')],
+    }));
+    if (!outcome.ok) throw new Error(outcome.issues.map((issue) => issue.message).join('；'));
+    expect(outcome.request.params.draftTaskId).toBe('task-1');
+    expect(outcome.request.params.draft).toBeUndefined();
+  });
+
+  it('定稿分辨率不是 1080p/4k 时报错', () => {
+    const doc = makeDoc([videoNode('v', { tier: 'finalFromDraft', resolution: '720p' })], []);
+    const outcome = prepareRun(doc, 'v', deps({
+      profiles: DRAFT_PROFILES, hasKeys: DRAFT_KEYS,
+      runs: [draftRun('v', 'task-1')],
+    }));
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.issues.map((issue) => issue.code)).toContain('PARAM_RESOLUTION_UNSUPPORTED');
+  });
+});
+
+describe('画质增强节点', () => {
+  function upscaleDoc() {
+    return makeDoc(
+      [videoNode('v'), node('u', 'upscale', { resolution: '1080p' })],
+      [edge('e1', 'v', 'u', 'video', 'source', 'reference_video')],
+    );
+  }
+
+  it('不需要提示词，上游视频作为待增强素材发出', () => {
+    const outcome = prepareRun(upscaleDoc(), 'u', deps({
+      profiles: UPSCALE_PROFILES, hasKeys: UPSCALE_KEYS,
+      runs: [succeededRun('v', 'asset_video')],
+      assets: { asset_video: assetRef('asset_video', 'video', 'video/mp4') },
+      assetHost: S3_HOST,
+    }));
+    if (!outcome.ok) throw new Error(outcome.issues.map((issue) => issue.message).join('；'));
+    expect(outcome.request.capability).toBe('video.upscale');
+    expect(outcome.request.params.resolution).toBe('1080p');
+    expect(outcome.request.inputs).toEqual([
+      { role: 'reference_video', assetId: 'asset_video', kind: 'video', mime: 'video/mp4' },
+    ]);
+  });
+
+  it('没有配置公网素材外链时报错：该接口只收公网链接', () => {
+    const outcome = prepareRun(upscaleDoc(), 'u', deps({
+      profiles: UPSCALE_PROFILES, hasKeys: UPSCALE_KEYS,
+      runs: [succeededRun('v', 'asset_video')],
+      assets: { asset_video: assetRef('asset_video', 'video', 'video/mp4') },
+    }));
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.issues.map((issue) => issue.code)).toContain('CAP_PUBLIC_URL_REQUIRED');
+  });
+
+  it('上游还没跑过时拦下', () => {
+    const outcome = prepareRun(upscaleDoc(), 'u', deps({
+      profiles: UPSCALE_PROFILES, hasKeys: UPSCALE_KEYS,
+      assetHost: S3_HOST,
+    }));
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.issues.map((issue) => issue.code)).toContain('RUN_UPSTREAM_MISSING');
   });
 });

@@ -22,6 +22,44 @@ const BUSINESS_IMAGE_NODES = new Set([
 /** 永远走图片编辑的节点：局部重绘需要源图 + 蒙版。 */
 const EDIT_ONLY_NODES = new Set(['inpaint']);
 
+/**
+ * 草稿档的固定分辨率。
+ *
+ * 草稿是「低成本样片」，两段式流程里样片这一段只能 480p：
+ * 定稿要拿样片任务 id 去换高清版本，两边的分辨率约束是接口定的。
+ */
+export const DRAFT_RESOLUTION = '480p';
+
+/** 定稿（草稿升级）允许的目标分辨率。 */
+export const FINAL_FROM_DRAFT_RESOLUTIONS = ['1080p', '4k'];
+
+export type VideoTier = 'draft' | 'final' | 'finalFromDraft';
+
+export function tierOf(node: BoardNode): VideoTier {
+  const raw = String(node.data.tier ?? 'final');
+  return raw === 'draft' || raw === 'finalFromDraft' ? raw : 'final';
+}
+
+/**
+ * 最近一次成功的草稿样片任务 id。
+ *
+ * 定稿要靠它把 480p 样片换成高清版本：Seedance 会沿用样片的提示词、
+ * 参考素材、时长、比例与随机种子，构图和运动因此保持不变。
+ */
+export function latestDraftTaskId(
+  nodeId: string,
+  runs: readonly RunRecord[],
+): string | undefined {
+  const run = runs
+    .filter((candidate) =>
+      candidate.nodeId === nodeId
+      && candidate.status === 'succeeded'
+      && candidate.taskId
+      && String(candidate.params?.tier ?? '') === 'draft')
+    .sort((left, right) => right.startedAt.localeCompare(left.startedAt))[0];
+  return run?.taskId;
+}
+
 export interface ResolvedModel {
   /** 空串表示自动路由。 */
   providerId: string;
@@ -67,6 +105,7 @@ export function runCapability(doc: BoardDoc, node: BoardNode): string | undefine
   if (node.type === 'script') return 'text.chat';
   if (node.type === 'audio') return 'audio.tts';
   if (node.type === 'video') return 'video.generate';
+  if (node.type === 'upscale') return 'video.upscale';
   if (EDIT_ONLY_NODES.has(node.type)) return 'image.edit';
   if (BUSINESS_IMAGE_NODES.has(node.type) || node.type === 'image') {
     const edited = Object.values(doc.edges).some((edge) =>
@@ -150,6 +189,7 @@ export function nodeParams(
   node: BoardNode,
   capability: string,
   model?: { id: string; capability?: ModelCapability },
+  context?: { runs?: readonly RunRecord[] },
 ): Record<string, unknown> {
   const limit = model?.capability;
   // 目录里声明并在 Inspector 渲染的参数（speed / quality 等）必须真的下发。
@@ -199,6 +239,7 @@ export function nodeParams(
       const durations = limit?.durations;
       const ratios = limit?.ratios;
       const resolutions = limit?.resolutions;
+      const tier = tierOf(node);
       const duration = Number(node.data.duration ?? durations?.min ?? 5);
       // 换模型后节点里留下的旧分辨率/比例可能这个模型根本不认
       // （MiniMax 是 768P，Seedance 是 720p）：不在模型支持列表里就退回目录默认值。
@@ -218,6 +259,22 @@ export function nodeParams(
         ratio,
         // 原生音频听模型的：目录默认是什么就是什么。
         generateAudio: Boolean(node.data.generateAudio ?? catalog.generateAudio ?? false),
+        // 档位：草稿与定稿是两个不同的请求，参数必须真的发出去，
+        // 否则接口会按普通生成处理，定稿拿不到样片那条镜头。
+        tier,
+        ...(tier === 'draft' ? { draft: true } : {}),
+        ...(tier === 'finalFromDraft'
+          ? { draftTaskId: context?.runs ? latestDraftTaskId(node.id, context.runs) : undefined }
+          : {}),
+      };
+    }
+    case 'video.upscale': {
+      // 画质增强没有提示词，只有目标规格。分辨率与码率档必须真的发出去，
+      // 否则用户选的 1080p 会被上游按原片规格吐回来。
+      return {
+        ...catalog,
+        resolution: String(node.data.resolution ?? catalog.resolution ?? '1080p'),
+        bitrateLevel: String(node.data.bitrateLevel ?? catalog.bitrateLevel ?? 'medium'),
       };
     }
     default:
@@ -246,7 +303,7 @@ export function buildCacheContext(input: BuildCacheContextInput): CacheContext {
       params: nodeParams(node, capability, resolution.ok ? {
         id: resolution.resolved.modelId,
         capability: resolution.resolved.capability,
-      } : undefined),
+      } : undefined, { runs: input.runs }),
     };
   }
   // promptHashes 留空：computeCacheKey 会退回到节点自身的 prompt/text，

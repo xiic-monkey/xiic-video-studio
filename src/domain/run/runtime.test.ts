@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { edge, makeDoc, node, videoNode } from '../graph/testFixtures';
 import { emptyStyleGuide } from '../types';
-import type { ProviderProfile } from '../types';
-import { TEST_KEYS, TEST_PROFILES, runningRun } from './runFixtures';
+import type { ModelCapability, ProviderProfile } from '../types';
+import { TEST_KEYS, TEST_PROFILES, draftRun, runningRun } from './runFixtures';
 import { buildCacheContext, mergeRunRecord, nodeParams, providerKeysUnavailable, resolveModel, runCapability } from './runtime';
 
 describe('runCapability', () => {
@@ -130,7 +130,7 @@ describe('nodeParams', () => {
   it('maps the video ratio field onto the provider parameter name', () => {
     const doc = makeDoc([videoNode('v', { mode: 'firstLast', duration: 8, resolution: '2K', aspectRatio: '16:9', generateAudio: false })], []);
     expect(nodeParams(doc.nodes.v, 'video.generate')).toEqual({
-      mode: 'firstLast', duration: 8, resolution: '2K', ratio: '16:9', generateAudio: false,
+      mode: 'firstLast', duration: 8, resolution: '2K', ratio: '16:9', generateAudio: false, tier: 'final',
     });
   });
 
@@ -206,7 +206,7 @@ describe('buildCacheContext', () => {
     expect(ctx.runtime.v).toEqual({
       providerId: undefined,
       model: undefined,
-      params: { mode: 't2v', duration: 9, resolution: '768P', ratio: '9:16', generateAudio: false },
+      params: { mode: 't2v', duration: 9, resolution: '768P', ratio: '9:16', generateAudio: false, tier: 'final' },
     });
   });
 });
@@ -220,5 +220,77 @@ describe('mergeRunRecord', () => {
   it('applies a terminal update over a running record', () => {
     const merged = mergeRunRecord({ run_v: runningRun('v') }, runningRun('v', 'failed'));
     expect(merged ? merged.run_v.status : '').toBe('failed');
+  });
+});
+
+describe('草稿档与定稿', () => {
+  const DRAFT_CAP: ModelCapability = {
+    capability: 'video.generate',
+    inputTransport: ['publicUrl'],
+    async: true,
+    supportsDraft: true,
+    resolutions: ['480p', '720p', '1080p', '4k'],
+  };
+
+  it('草稿档下发 draft 标记', () => {
+    const doc = makeDoc([videoNode('v', { tier: 'draft', resolution: '480p' })], []);
+    const params = nodeParams(doc.nodes.v, 'video.generate', { id: 'seedance-2-5', capability: DRAFT_CAP });
+    expect(params.tier).toBe('draft');
+    expect(params.draft).toBe(true);
+  });
+
+  it('定稿档带上最近一次草稿样片的任务 id', () => {
+    const doc = makeDoc([videoNode('v', { tier: 'finalFromDraft', resolution: '1080p' })], []);
+    const params = nodeParams(
+      doc.nodes.v,
+      'video.generate',
+      { id: 'seedance-2-5', capability: DRAFT_CAP },
+      { runs: [draftRun('v', 'task-1')] },
+    );
+    expect(params.tier).toBe('finalFromDraft');
+    expect(params.draftTaskId).toBe('task-1');
+    // 定稿请求不是草稿请求，两个标记不能同时出现。
+    expect(params.draft).toBeUndefined();
+  });
+
+  it('没有草稿样片时定稿不带任务 id', () => {
+    const doc = makeDoc([videoNode('v', { tier: 'finalFromDraft', resolution: '1080p' })], []);
+    const params = nodeParams(
+      doc.nodes.v,
+      'video.generate',
+      { id: 'seedance-2-5', capability: DRAFT_CAP },
+      { runs: [] },
+    );
+    expect(params.draftTaskId).toBeUndefined();
+  });
+
+  it('成片档不带任何草稿参数', () => {
+    const doc = makeDoc([videoNode('v', { tier: 'final' })], []);
+    const params = nodeParams(doc.nodes.v, 'video.generate', { id: 'seedance-2-5', capability: DRAFT_CAP });
+    expect(params.draft).toBeUndefined();
+    expect(params.draftTaskId).toBeUndefined();
+  });
+});
+
+describe('画质增强', () => {
+  const UPSCALE_CAP: ModelCapability = {
+    capability: 'video.upscale',
+    inputTransport: ['publicUrl'],
+    async: true,
+    resolutions: ['720p', '1080p', '2k', '4k'],
+  };
+
+  it('画质增强节点跑的是超分能力', () => {
+    const doc = makeDoc([node('u', 'upscale')], []);
+    expect(runCapability(doc, doc.nodes.u)).toBe('video.upscale');
+  });
+
+  it('下发目标分辨率与码率档', () => {
+    const doc = makeDoc([node('u', 'upscale', { resolution: '1080p', bitrateLevel: 'high' })], []);
+    const params = nodeParams(doc.nodes.u, 'video.upscale', { id: 'volc-enhance-video-standard', capability: UPSCALE_CAP });
+    expect(params.resolution).toBe('1080p');
+    expect(params.bitrateLevel).toBe('high');
+    // 没填帧率就不下发：上游默认保持原片帧率。
+    expect(params.fps).toBeUndefined();
   });
 });

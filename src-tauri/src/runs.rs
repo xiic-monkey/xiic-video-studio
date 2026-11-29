@@ -104,6 +104,9 @@ pub struct RunRecord {
     pub input_asset_ids: Vec<String>,
     pub output_asset_ids: Vec<String>,
     pub selected_asset_id: Option<String>,
+    /// 异步任务的远端任务 id：草稿样片定稿时要拿它去换高清版本。
+    #[serde(default)]
+    pub task_id: Option<String>,
     pub cost: Option<Value>,
     pub error: Option<AppError>,
     #[serde(default)]
@@ -146,6 +149,7 @@ pub fn create_run(state: &AppState, request: &StartRunRequest) -> Result<RunReco
         input_asset_ids: request.input_asset_ids.clone(),
         output_asset_ids: Vec::new(),
         selected_asset_id: None,
+        task_id: None,
         cost: None,
         error: None,
         route: Vec::new(),
@@ -1181,6 +1185,7 @@ mod tests {
                         async_job: true,
                         durations: None,
                         max_prompt_chars: None,
+                    supports_draft: None,
                     }],
                     defaults: Value::Null,
                     protocols: HashMap::new(),
@@ -1341,6 +1346,7 @@ mod tests {
                     async_job: true,
                     durations: None,
                     max_prompt_chars: None,
+                supports_draft: None,
                 }],
                 defaults: Value::Null,
                 protocols,
@@ -1426,6 +1432,7 @@ mod tests {
                     async_job,
                     durations: None,
                     max_prompt_chars: None,
+                supports_draft: None,
                 }],
                 defaults: Value::Null,
                 protocols: HashMap::new(),

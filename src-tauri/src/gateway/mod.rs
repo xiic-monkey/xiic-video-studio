@@ -1,5 +1,7 @@
 pub mod anthropic;
 pub mod banana_image;
+pub mod magi_relay_video;
+pub mod magi_video;
 pub mod minimax;
 pub mod openai;
 pub mod openai_responses;
@@ -7,6 +9,7 @@ pub mod qwen_image;
 pub mod seedance_video;
 pub mod transport;
 pub mod tts;
+pub mod volc_enhance_video;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -72,6 +75,10 @@ pub struct ModelCapability {
     pub durations: Option<Value>,
     #[serde(default)]
     pub max_prompt_chars: Option<u32>,
+    /// 该能力是否支持草稿档（先出样片、满意后用样片定稿）。
+    /// None = 老数据没声明这个字段，按「不拦」处理。
+    #[serde(default)]
+    pub supports_draft: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -342,6 +349,7 @@ pub fn legacy_protocol(adapter: &str, capability: &str) -> &'static str {
         (_, "audio.tts") => "openai-audio",
         ("minimax-h3", "video.generate") => "minimax-video",
         ("bytedance-video", "video.generate") => "seedance-video",
+        (_, "video.upscale") => "volc-enhance-video",
         (_, "video.generate") => "minimax-video",
         _ => "openai-chat",
     }
@@ -375,6 +383,9 @@ pub async fn execute(
         "mimo-tts" => tts::mimo_execute(client, runtime, request).await,
         "minimax-video" => minimax::execute(client, runtime, request).await,
         "seedance-video" => seedance_video::execute(client, runtime, request).await,
+        "magi-video" => magi_video::execute(client, runtime, request).await,
+        "magi-relay-video" => magi_relay_video::execute(client, runtime, request).await,
+        "volc-enhance-video" => volc_enhance_video::execute(client, runtime, request).await,
         other => Err(AppError::new(
             "CAP_UNSUPPORTED_ADAPTER",
             format!("未实现的协议 {other}"),
@@ -396,6 +407,9 @@ pub async fn poll(
 ) -> Result<JobStatus, AppError> {
     let result = match runtime.protocol.as_str() {
         "seedance-video" => seedance_video::poll(client, runtime, model, task_id).await,
+        "magi-video" => magi_video::poll(client, runtime, model, task_id).await,
+        "magi-relay-video" => magi_relay_video::poll(client, runtime, model, task_id).await,
+        "volc-enhance-video" => volc_enhance_video::poll(client, runtime, model, task_id).await,
         "qwen-image" => qwen_image::poll(client, runtime, model, task_id).await,
         "banana-image" => banana_image::poll(client, runtime, model, task_id).await,
         _ => minimax::poll(client, runtime, model, task_id).await,
@@ -413,6 +427,9 @@ pub async fn cancel(
 ) -> Result<(), AppError> {
     let result = match runtime.protocol.as_str() {
         "seedance-video" => seedance_video::cancel(client, runtime, model, task_id).await,
+        "magi-video" => magi_video::cancel(client, runtime, model, task_id).await,
+        "magi-relay-video" => magi_relay_video::cancel(client, runtime, model, task_id).await,
+        "volc-enhance-video" => volc_enhance_video::cancel(client, runtime, model, task_id).await,
         "qwen-image" => qwen_image::cancel(client, runtime, model, task_id).await,
         "banana-image" => banana_image::cancel(client, runtime, model, task_id).await,
         _ => minimax::cancel(client, runtime, model, task_id).await,
@@ -528,6 +545,7 @@ pub fn test_profile(adapter: &str, base_url: &str) -> ProviderProfile {
                 async_job: false,
                 durations: None,
                 max_prompt_chars: None,
+            supports_draft: None,
             }],
             defaults: Value::Null,
             protocols: HashMap::new(),

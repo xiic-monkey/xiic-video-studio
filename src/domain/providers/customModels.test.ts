@@ -59,6 +59,8 @@ describe('从模型 id 猜能力', () => {
     expect(guessCapabilityOfModel('TTS-1-HD')).toBe('audio.tts');
     expect(guessCapabilityOfModel('seedance-2-5')).toBe('video.generate');
     expect(guessCapabilityOfModel('wan2.1-t2v-preview')).toBe('video.generate');
+    expect(guessCapabilityOfModel('magi-2')).toBe('video.generate');
+    expect(guessCapabilityOfModel('magi-2-image-to-video')).toBe('video.generate');
     expect(guessCapabilityOfModel('gpt-image-2.6-flare')).toBe('image.generate');
     expect(guessCapabilityOfModel('FLUX.1-dev')).toBe('image.generate');
   });
@@ -76,9 +78,11 @@ describe('按供应商家族选协议', () => {
     expect(guessProtocolFor('image.generate', 'gemini')).toBe('banana-image');
   });
 
-  it('视频只有 MiniMax 与火山两套，判断不了就不给协议', () => {
+  it('视频有 MiniMax、火山、MAGI-2 三套，判断不了就不给协议', () => {
     expect(guessProtocolFor('video.generate', 'minimax')).toBe('minimax-video');
     expect(guessProtocolFor('video.generate', 'seedance')).toBe('seedance-video');
+    expect(guessProtocolFor('video.generate', 'magi')).toBe('magi-video');
+    expect(guessProtocolFor('video.generate', 'magi-relay')).toBe('magi-relay-video');
     expect(guessProtocolFor('video.generate', 'openai')).toBeUndefined();
   });
 

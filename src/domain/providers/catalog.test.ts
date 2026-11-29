@@ -62,6 +62,44 @@ describe('model catalog', () => {
     expect(ids).toContain('MiniMax-H3');
     expect(ids).toContain('doubao-seedance-2-5-260628');
     expect(ids).toContain('doubao-seedance-2-0-260128');
+    expect(ids).toContain('magi-2');
+  });
+
+  it('declares the MAGI-2 limits and the ark compatible protocol', () => {
+    const capability = catalogCapability('magi-2', 'video.generate')!;
+    expect(capability.protocols).toContain('magi-video');
+    expect(capability.durations).toEqual({ min: 4, max: 30, step: 1 });
+    // 只有 1080p 一档。
+    expect(capability.resolutions).toEqual(['1080p']);
+    // MAGI-2 没有 adaptive 这一档：照抄 Seedance 的比例列表会被接口拒掉。
+    expect(capability.ratios).not.toContain('adaptive');
+    expect(capability.ratios).toContain('16:9');
+    expect(capability.supportsNativeAudio).toBe(true);
+    expect(capability.maxReferenceImages).toBe(10);
+    expect(capability.maxReferenceVideos).toBe(5);
+    expect(capability.maxReferenceAudios).toBe(5);
+    expect(catalogModel('magi-2')?.defaults?.submitPath)
+      .toBe('/compatible/ark/api/v3/contents/generations/tasks');
+  });
+
+  it('splits the relay models by input mode', () => {
+    // 中转侧靠模型 id 区分模式：文生 / 图生 / 全能参考各一个。
+    expect(catalogCapability('magi-2-text-to-video', 'video.generate')?.modes).toEqual(['t2v']);
+    expect(catalogCapability('magi-2-image-to-video', 'video.generate')?.modes).toEqual(['firstLast']);
+    expect(catalogCapability('magi-2-reference-to-video', 'video.generate')?.modes).toEqual(['reference']);
+    for (const id of ['magi-2-text-to-video', 'magi-2-image-to-video', 'magi-2-reference-to-video']) {
+      expect(catalogCapability(id, 'video.generate')?.protocols).toContain('magi-relay-video');
+    }
+    expect(catalogModel('magi-2-text-to-video')?.defaults?.submitPath).toBe('/v1/videos/generations');
+  });
+
+  it('offers MAGI-2 its own params', () => {
+    const keys = catalogParams('magi-2', 'video.generate').map((param) => param.key);
+    expect(keys).toEqual(['duration', 'resolution', 'aspectRatio', 'generateAudio']);
+    // 没有任务类型参数：MAGI-2 不支持视频编辑 / 延长。
+    expect(keys).not.toContain('taskType');
+    const ratios = catalogParamOptions('magi-2', 'video.generate', 'aspectRatio')?.map((item) => item.value);
+    expect(ratios).not.toContain('adaptive');
   });
 
   it('returns the video params of MiniMax H3', () => {

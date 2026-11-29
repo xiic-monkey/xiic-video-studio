@@ -83,3 +83,27 @@ describe('validateBoard', () => {
     expect(broken!.severity).toBe('warning');
   });
 });
+
+describe('视频与画质增强的连线', () => {
+  it('视频可以连到画质增强节点', () => {
+    const doc = makeDoc(
+      [videoNode('v'), node('u', 'upscale')],
+      [edge('e1', 'v', 'u', 'video', 'source', 'reference_video')],
+    );
+    const issues = validateBoard(doc, ctx);
+    expect(issues.filter((issue) => issue.severity === 'error')).toEqual([]);
+  });
+
+  it('画质增强节点必须接一条视频', () => {
+    const doc = makeDoc([node('u', 'upscale')], []);
+    expectError(validateBoard(doc, ctx), 'GRAPH_REQUIRED_INPUT');
+  });
+
+  it('视频不能连到图片类输入', () => {
+    const doc = makeDoc(
+      [videoNode('v'), node('i', 'image')],
+      [edge('e1', 'v', 'i', 'video', 'references', 'reference_image')],
+    );
+    expectError(validateBoard(doc, ctx), 'GRAPH_TYPE_MISMATCH');
+  });
+});
