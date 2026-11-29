@@ -10,15 +10,9 @@ use tauri::{AppHandle, Emitter};
 const POLL_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const MAX_TRANSIENT_RETRIES: u32 = 8;
 
-pub fn poll_delay(attempt: u32) -> Duration {
-    Duration::from_secs(match attempt {
-        0 => 2,
-        1 => 3,
-        2 => 5,
-        3 => 8,
-        4 => 12,
-        _ => 15,
-    })
+/// 固定 5 秒一轮，不做退避：任务完成后最多 5 秒就能感知到。
+pub fn poll_delay(_attempt: u32) -> Duration {
+    Duration::from_secs(5)
 }
 
 pub fn should_resume(status: &str, remote_task_id: Option<&str>) -> bool {
@@ -103,7 +97,8 @@ async fn poll_loop(
         }
     };
     let started = std::time::Instant::now();
-    // attempt 是退避计数，transient 是「瞬时错误」重试次数：两者必须分开，
+    // attempt 只用于记录与瞬时错误重试分开计数；轮询间隔固定，不再退避。
+    // transient 是「瞬时错误」重试次数，必须单独计数，
     // 否则正常轮询几十次就把重试预算吃光，任务明明还在跑却被判失败。
     let mut attempt = 0u32;
     let mut transient = 0u32;
@@ -354,11 +349,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn backoff_grows_then_caps() {
-        assert_eq!(poll_delay(0), std::time::Duration::from_secs(2));
-        assert_eq!(poll_delay(1), std::time::Duration::from_secs(3));
-        assert_eq!(poll_delay(2), std::time::Duration::from_secs(5));
-        assert_eq!(poll_delay(9), std::time::Duration::from_secs(15));
+    fn poll_interval_is_fixed() {
+        assert_eq!(poll_delay(0), std::time::Duration::from_secs(5));
+        assert_eq!(poll_delay(9), std::time::Duration::from_secs(5));
     }
 
     #[test]
