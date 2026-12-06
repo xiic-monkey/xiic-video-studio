@@ -5,9 +5,9 @@ describe('node definitions', () => {
   it('registers the primitive nodes plus the business ones', () => {
     expect(listNodeDefinitions().map((def) => def.type).sort())
       .toEqual([
-        'audio', 'audio_source', 'character', 'continuity', 'coverage', 'expression', 'group', 'image',
-        'image_source', 'inpaint', 'note', 'redraw', 'script', 'storyboard', 'text', 'text_source',
-        'turnaround', 'upscale', 'variant', 'video', 'video_source',
+        'audio', 'audio_source', 'chapter_script', 'character', 'character_profile', 'continuity', 'coverage', 'expression', 'group', 'image',
+        'image_source', 'inpaint', 'location_profile', 'location_variant', 'note', 'redraw', 'script', 'shot_breakdown', 'shot_prompt',
+        'storyboard', 'text', 'text_source', 'turnaround', 'upscale', 'variant', 'video', 'video_source',
       ]);
   });
 
@@ -42,6 +42,83 @@ describe('node definitions', () => {
     const def = getNodeDefinition('character')!;
     expect(def.actions[0].capability).toBe('image.generate');
     expect(def.inputs.map((port) => port.key)).toEqual(['prompt', 'references']);
+  });
+
+  it('defines the chapter script node as a text node that reads an upstream chapter', () => {
+    const def = getNodeDefinition('chapter_script')!;
+    expect(def.actions[0].capability).toBe('text.chat');
+    expect(def.inputs.map((port) => [port.key, port.dataType])).toEqual([['prompt', 'text']]);
+    expect(def.outputs.map((port) => [port.key, port.dataType])).toEqual([['script', 'script']]);
+    const node = createNode('chapter_script', { x: 0, y: 0 });
+    expect(node.data).toMatchObject({ title: '', body: '', scriptId: '' });
+    // 还没改编出来时只提醒，不拦着跑。
+    expect(def.validate(node, { providers: [] })[0]?.severity).toBe('warning');
+  });
+
+  it('defines the location profile node as a text node that reads an upstream chapter', () => {
+    const def = getNodeDefinition('location_profile')!;
+    expect(def.actions[0].capability).toBe('text.chat');
+    expect(def.inputs.map((port) => [port.key, port.dataType])).toEqual([['prompt', 'text']]);
+    expect(def.outputs.map((port) => [port.key, port.dataType])).toEqual([['text', 'text']]);
+    const node = createNode('location_profile', { x: 0, y: 0 });
+    expect(node.data).toMatchObject({ sourceLabel: '', prompt: '', profile: '', data: '', subjectIds: [], written: {} });
+    // 还没拆出来时只提醒，不拦着跑。
+    expect(def.validate(node, { providers: [] })[0]?.severity).toBe('warning');
+  });
+
+  it('defines the location variant node as a text node that needs a location name', () => {
+    const def = getNodeDefinition('location_variant')!;
+    expect(def.actions[0].capability).toBe('text.chat');
+    expect(def.inputs.map((port) => [port.key, port.dataType])).toEqual([['prompt', 'text']]);
+    expect(def.outputs.map((port) => [port.key, port.dataType])).toEqual([['text', 'text']]);
+    const node = createNode('location_variant', { x: 0, y: 0 });
+    expect(node.data).toMatchObject({ locationName: '', variant: '', description: '', subjectId: '', written: '' });
+    // 地点名是归并主体库的依据，缺了就得拦。
+    expect(def.validate(node, { providers: [] })[0]?.code).toBe('LOCATION_NAME_EMPTY');
+  });
+
+  it('defines the character profile node as a text node that reads an upstream script', () => {
+    const def = getNodeDefinition('character_profile')!;
+    expect(def.actions[0].capability).toBe('text.chat');
+    expect(def.inputs.map((port) => [port.key, port.dataType])).toEqual([['prompt', 'text']]);
+    expect(def.outputs.map((port) => [port.key, port.dataType])).toEqual([['text', 'text']]);
+    const node = createNode('character_profile', { x: 0, y: 0 });
+    expect(node.data).toMatchObject({ characterName: '', profile: '', data: '' });
+    // 角色名必填：没写拆谁，这个节点就没有意义。
+    expect(def.validate(node, { providers: [] }).map((issue) => issue.code)).toContain('CHARACTER_NAME_EMPTY');
+  });
+
+  it('defines the shot breakdown node as a text node that reads an upstream script', () => {
+    const def = getNodeDefinition('shot_breakdown')!;
+    expect(def.actions[0].capability).toBe('text.chat');
+    expect(def.inputs.map((port) => [port.key, port.dataType])).toEqual([['prompt', 'text']]);
+    // 两个输出端口：给人看的清单，与给下游组装用的结构化结果。
+    expect(def.outputs.map((port) => [port.key, port.dataType])).toEqual([['shots', 'text'], ['data', 'text']]);
+    const node = createNode('shot_breakdown', { x: 0, y: 0 });
+    expect(node.data).toMatchObject({ sourceLabel: '', prompt: '', profile: '', data: '' });
+    // 还没拆出来时只提醒，不拦着跑。
+    expect(def.validate(node, { providers: [] })[0]?.severity).toBe('warning');
+  });
+
+  it('defines the shot prompt node as a text node that reads shots and profiles', () => {
+    const def = getNodeDefinition('shot_prompt')!;
+    expect(def.actions[0].capability).toBe('text.chat');
+    expect(def.inputs.map((port) => [port.key, port.dataType, port.multi])).toEqual([
+      ['shots', 'text', undefined],
+      ['profiles', 'text', true],
+    ]);
+    expect(def.outputs.map((port) => [port.key, port.dataType])).toEqual([['prompt', 'text']]);
+    const node = createNode('shot_prompt', { x: 0, y: 0 });
+    expect(node.data).toMatchObject({ shotIndex: 0, prompt: '', output: '' });
+    expect(def.validate(node, { providers: [] })[0]?.severity).toBe('warning');
+  });
+
+  it('does not ask for a local prompt when the node already has an upstream one', () => {
+    const def = getNodeDefinition('character')!;
+    const node = createNode('character', { x: 0, y: 0 });
+    expect(def.validate(node, { providers: [] }).map((issue) => issue.code)).toContain('PROMPT_EMPTY');
+    // 接了上游提示词：本地不写也不该拦。
+    expect(def.validate(node, { providers: [], hasUpstreamPrompt: true })).toEqual([]);
   });
 
   it('defines the inpaint node as an edit-only node with a required source port', () => {

@@ -311,6 +311,7 @@ export function edgeColor(role: string): string {
 export function nodeColor(type: string): string {
   switch (type) {
     case 'script': return 'var(--node-script)';
+    case 'chapter_script': return 'var(--node-script)';
     case 'text': return 'var(--node-text)';
     case 'audio': return 'var(--node-audio)';
     case 'image_source': return 'var(--node-source)';
@@ -320,6 +321,11 @@ export function nodeColor(type: string): string {
     case 'image': return 'var(--node-image)';
     case 'video': return 'var(--node-video)';
     case 'character': return 'var(--node-character)';
+    case 'character_profile': return 'var(--node-character)';
+    case 'location_profile': return 'var(--node-coverage)';
+    case 'location_variant': return 'var(--node-coverage)';
+    case 'shot_breakdown': return 'var(--node-storyboard)';
+    case 'shot_prompt': return 'var(--node-storyboard)';
     case 'storyboard': return 'var(--node-storyboard)';
     case 'expression': return 'var(--node-expression)';
     case 'variant': return 'var(--node-variant)';

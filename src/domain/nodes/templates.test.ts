@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeDoc, node } from '../graph/testFixtures';
-import { characterSheetInstruction, inpaintInstruction, storyboardGridInstruction } from './templates';
+import { characterProfileInstruction, chapterScriptInstruction, characterSheetInstruction, inpaintInstruction, instructionFor, locationProfileInstruction, locationVariantInstruction, shotBreakdownInstruction, shotPromptInstruction, storyboardGridInstruction } from './templates';
 import { createNode } from './definitions';
 
 describe('业务节点提示词模板', () => {
@@ -31,8 +31,100 @@ describe('业务节点提示词模板', () => {
     expect(noted).toContain('保留光线');
   });
 
+  it('章节改编：要求每行一个动作或台词，让按行拆镜能直接用', () => {
+    const node = createNode('chapter_script', { x: 0, y: 0 }, { title: '第 3 集 暗房' });
+    const text = chapterScriptInstruction(node);
+    expect(text).toContain('本集标题：第 3 集 暗房');
+    expect(text).toContain('每行一个动作或台词');
+    expect(text).toContain('第 N 场 地点 · 时间');
+    expect(text).toContain('只用原文里已有的情节');
+    expect(text).toContain('{"script": "剧本正文"}');
+  });
+
+  it('章节改编：走文本能力，规范里带上 JSON 契约', () => {
+    const doc = makeDoc([node('c', 'chapter_script', { title: '第 3 集' })], []);
+    expect(instructionFor(doc.nodes.c)!).toContain('（章节改编规范）');
+  });
+
   it('业务节点走图片能力', () => {
     const doc = makeDoc([node('c', 'character', { prompt: '一个短发女侦探' })], []);
     expect(doc.nodes.c.type).toBe('character');
+  });
+
+  it('角色拆解：把角色名写进规范，并要求逐字引用原文', () => {
+    const node = createNode('character_profile', { x: 0, y: 0 }, { characterName: '苏晚', sourceLabel: '第 3 章 暗房' });
+    const text = characterProfileInstruction(node);
+    expect(text).toContain('本次只拆解一个角色：苏晚');
+    expect(text).toContain('原文来源：第 3 章 暗房');
+    // 防幻觉的两道闸：没找到就说没找到，证据要逐字引用。
+    expect(text).toContain('found 填 false');
+    expect(text).toContain('逐字引用');
+    expect(text).toContain('"found":true');
+  });
+
+  it('环境拆解：要求逐字引用原文，状态用自由文本', () => {
+    const node = createNode('location_profile', { x: 0, y: 0 }, { sourceLabel: '第 3 章 暗房' });
+    const text = locationProfileInstruction(node);
+    expect(text).toContain('（环境拆解规范）');
+    expect(text).toContain('原文来源：第 3 章 暗房');
+    expect(text).toContain('逐字引用');
+    expect(text).toContain('自由文本');
+    expect(text).toContain('"locations"');
+  });
+
+  it('环境变体：把地点名与状态写进规范，并要求空间结构不变', () => {
+    const node = createNode('location_variant', { x: 0, y: 0 }, { locationName: '暗房', variant: '夜晚·雨·破败' });
+    const text = locationVariantInstruction(node);
+    expect(text).toContain('（环境变体规范）');
+    expect(text).toContain('地点：暗房');
+    expect(text).toContain('本次状态：夜晚·雨·破败');
+    expect(text).toContain('空间结构');
+    expect(text).toContain('"description"');
+  });
+
+  it('环境节点走文本能力，规范里带上 JSON 契约', () => {
+    const doc = makeDoc([node('p', 'location_profile', {})], []);
+    expect(instructionFor(doc.nodes.p)).toContain('（环境拆解规范）');
+    const doc2 = makeDoc([node('v', 'location_variant', { locationName: '暗房' })], []);
+    expect(instructionFor(doc2.nodes.v)).toContain('（环境变体规范）');
+  });
+
+  it('角色拆解：走文本能力，规范里带上 JSON 契约', () => {
+    const doc = makeDoc([node('p', 'character_profile', { characterName: '苏晚' })], []);
+    const text = instructionFor(doc.nodes.p)!;
+    expect(text).toContain('（角色拆解规范）');
+    expect(text).toContain('"aliases":[]');
+  });
+
+  it('AI 拆镜：要求只用原文情节、限定镜头数与总时长', () => {
+    const node = createNode('shot_breakdown', { x: 0, y: 0 }, { sourceLabel: '第 3 章 暗房' });
+    const text = shotBreakdownInstruction(node);
+    expect(text).toContain('（分镜拆解规范）');
+    expect(text).toContain('原文来源：第 3 章 暗房');
+    expect(text).toContain('3 到 12 个之间');
+    expect(text).toContain('90 秒');
+    expect(text).toContain('cameraMotion');
+    expect(text).toContain('audioCue');
+    expect(text).toContain('"shots"');
+  });
+
+  it('镜头提示词：写清要组装哪一镜，并要求台词进表演描述而不是画面文字', () => {
+    const node = createNode('shot_prompt', { x: 0, y: 0 }, { shotIndex: 3 });
+    const text = shotPromptInstruction(node);
+    expect(text).toContain('（镜头提示词组装规范）');
+    expect(text).toContain('本次只组装第 3 个镜头');
+    expect(text).toContain('不要写成画面上的文字');
+    expect(text).toContain('"prompt"');
+    // 整集模式：没有镜头序号时说明分段方式。
+    const all = shotPromptInstruction(createNode('shot_prompt', { x: 0, y: 0 }, { shotIndex: 0 }));
+    expect(all).toContain('每镜一段');
+    expect(all).not.toContain('本次只组装第');
+  });
+
+  it('拆镜与提示词节点走文本能力，规范里带上 JSON 契约', () => {
+    const doc = makeDoc([node('b', 'shot_breakdown', {})], []);
+    expect(instructionFor(doc.nodes.b)).toContain('（分镜拆解规范）');
+    const doc2 = makeDoc([node('p', 'shot_prompt', { shotIndex: 1 })], []);
+    expect(instructionFor(doc2.nodes.p)).toContain('（镜头提示词组装规范）');
   });
 });

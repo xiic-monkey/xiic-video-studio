@@ -44,6 +44,46 @@ describe('resolveNodeOutput', () => {
     expect(resolveInlineText(empty, 'text')).toBeUndefined();
   });
 
+  it('角色拆解节点写下的档案就是它的产出，不用跑', () => {
+    const node = { id: 'p', type: 'character_profile', typeVersion: 1, position: { x: 0, y: 0 }, z: 0, data: { profile: '角色：苏晚' } } as never;
+    expect(resolveInlineText(node, 'text')).toBe('角色：苏晚');
+    // 端口对不上就没有内联文本。
+    expect(resolveInlineText(node, 'beats')).toBeUndefined();
+    // 档案还没拆出来就没有产出。
+    const empty = { id: 'p', type: 'character_profile', typeVersion: 1, position: { x: 0, y: 0 }, z: 0, data: { profile: '  ' } } as never;
+    expect(resolveInlineText(empty, 'text')).toBeUndefined();
+  });
+
+  it('环境节点写下的档案与变体就是它们的产出，不用跑', () => {
+    const profile = { id: 'p', type: 'location_profile', typeVersion: 1, position: { x: 0, y: 0 }, z: 0, data: { profile: '地点：暗房' } } as never;
+    expect(resolveInlineText(profile, 'text')).toBe('地点：暗房');
+    const variant = { id: 'v', type: 'location_variant', typeVersion: 1, position: { x: 0, y: 0 }, z: 0, data: { description: '雨夜的暗房' } } as never;
+    expect(resolveInlineText(variant, 'text')).toBe('雨夜的暗房');
+    // 端口对不上就没有内联文本。
+    expect(resolveInlineText(profile, 'script')).toBeUndefined();
+    // 还没拆出来就没有产出。
+    const empty = { id: 'p', type: 'location_profile', typeVersion: 1, position: { x: 0, y: 0 }, z: 0, data: { profile: '  ' } } as never;
+    expect(resolveInlineText(empty, 'text')).toBeUndefined();
+  });
+
+  it('拆镜与提示词节点写下的内容就是它们的产出，不用跑', () => {
+    const breakdown = { id: 'b', type: 'shot_breakdown', typeVersion: 1, position: { x: 0, y: 0 }, z: 0, data: { profile: '镜头 1\n景别：中景', data: '{"shots":[]}' } } as never;
+    expect(resolveInlineText(breakdown, 'shots')).toBe('镜头 1\n景别：中景');
+    // 结构化端口吐的是 JSON 原文：下游要按镜头索引取字段。
+    expect(resolveInlineText(breakdown, 'data')).toBe('{"shots":[]}');
+    // 端口对不上就没有内联文本。
+    expect(resolveInlineText(breakdown, 'text')).toBeUndefined();
+
+    const prompt = { id: 'p', type: 'shot_prompt', typeVersion: 1, position: { x: 0, y: 0 }, z: 0, data: { output: '中近景，苏晚推门' } } as never;
+    expect(resolveInlineText(prompt, 'prompt')).toBe('中近景，苏晚推门');
+    expect(resolveInlineText(prompt, 'shots')).toBeUndefined();
+
+    // 还没拆出来就没有产出。
+    const empty = { id: 'b', type: 'shot_breakdown', typeVersion: 1, position: { x: 0, y: 0 }, z: 0, data: { profile: '  ', data: '' } } as never;
+    expect(resolveInlineText(empty, 'shots')).toBeUndefined();
+    expect(resolveInlineText(empty, 'data')).toBeUndefined();
+  });
+
   it('keeps the last successful output when a newer attempt failed or is still running', () => {
     const node = { id: 'generated', type: 'image_generate', typeVersion: 1, position: { x: 0, y: 0 }, z: 0, data: {} } as never;
     const succeeded = { id: 'run_ok', nodeId: 'generated', status: 'succeeded', selectedAssetId: 'asset-ok', outputAssetIds: ['asset-ok'], startedAt: '2026-01-01T00:00:00Z' } as never;

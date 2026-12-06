@@ -356,6 +356,26 @@ export async function listBreakdownDrafts(projectId: string, scriptId: string): 
   return invoke<unknown[]>('list_breakdown_drafts', { projectId, scriptId });
 }
 
+/**
+ * 列出主体的全部版本（含每一版挂的参考图）。
+ *
+ * 版本不可变，所以按版本逐条读：
+ * 界面上要显示「这一版挂了哪些参考图」，只看当前版本是不够的。
+ */
+export async function listSubjectVersions(projectId: string, subjectId: string): Promise<SubjectVersionRef[]> {
+  if (!isTauri()) return [];
+  return invoke<SubjectVersionRef[]>('list_subject_versions', { projectId, subjectId });
+}
+
+/** 主体的一个版本。 */
+export interface SubjectVersionRef {
+  subjectId: string;
+  ordinal: number;
+  descriptor: string;
+  /** 参考图素材 id 列表。 */
+  references: Array<{ assetId: string }>;
+}
+
 export async function adoptShotMedia(projectId: string, changeId: string, expectedRevisions: Record<string, number>, shotId: string, slot: string, assetId: string, specHash: string): Promise<{ changeId: string; revisionMap: Record<string, number>; affectedIds: string[] }> {
   if (!isTauri()) throw new Error('镜头采纳仅支持桌面应用');
   return invoke('adopt_shot_media', { projectId, changeId, expectedRevisions, shotId, slot, assetId, specHash });

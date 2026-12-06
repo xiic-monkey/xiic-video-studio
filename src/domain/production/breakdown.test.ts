@@ -10,6 +10,22 @@ describe('breakdown drafts', () => {
     expect(result.shots[2].action).toBe('你好');
   });
   it('rejects invalid source lines and references', () => expect(validateBreakdownDraft({ ...draft, shots: [{ ...draft.shots[0], source: { startLine: 0, endLine: 4 }, subjectRefs: ['missing'] }] }, 3)).toEqual(['BREAKDOWN_SOURCE_RANGE:shot-1', 'BREAKDOWN_SUBJECT_UNKNOWN:shot-1']));
+  it('skips scene heading lines so they do not become empty shots', () => {
+    const result = makeLocalBreakdownDraft('script-a', 1, '第 1 场 客厅 · 夜\n开门\n“你来了。”');
+    expect(result.shots.map((shot) => shot.action)).toEqual(['开门', '“你来了。”']);
+    expect(result.shots[1].source).toEqual({ startLine: 3, endLine: 3 });
+    expect(result.shots[1].dialogue).toBe('“你来了。”');
+  });
+
+  it('keeps the scene heading as a reference for the shots under it', () => {
+    const result = makeLocalBreakdownDraft('script-a', 1, '第 1 场 客厅 · 夜\n开门\n第 2 场 街上 · 清晨\n“你来了。”');
+    expect(result.shots.map((shot) => shot.sceneHeading)).toEqual(['第 1 场 客厅 · 夜', '第 2 场 街上 · 清晨']);
+  });
+
+  it('leaves the scene heading empty before the first heading line', () => {
+    const result = makeLocalBreakdownDraft('script-a', 1, '开门\n第 1 场 客厅 · 夜\n“你来了。”');
+    expect(result.shots.map((shot) => shot.sceneHeading)).toEqual(['', '第 1 场 客厅 · 夜']);
+  });
   it('preserves human edits and marks ambiguous anchors', () => {
     const next = { ...draft, shots: [{ ...draft.shots[0], action: '停下' }, { ...draft.shots[0], localId: 'shot-2' }] };
     const diff = buildBreakdownDiff(next, draft);

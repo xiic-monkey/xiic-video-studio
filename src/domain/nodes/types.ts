@@ -27,6 +27,14 @@ export interface Issue {
 export interface NodeContext {
   styleGuide?: StyleGuide;
   providers: ProviderProfile[];
+  /**
+   * 这个节点是否已经有上游提示词连线。
+   *
+   * 三视图、九宫格这类业务节点原本要求本地手写提示词，
+   * 但它们的提示词端口本来就能接上游文本：连了上游就不该再要求手写，
+   * 否则「角色拆解 → 三视图」这种链永远跑不起来。
+   */
+  hasUpstreamPrompt?: boolean;
 }
 
 export type FieldType = 'text' | 'textarea' | 'number' | 'select' | 'toggle';
@@ -117,6 +125,7 @@ export interface AudioNodeData {
   model?: string;
 }
 
+/** 剧本节点的数据形状。 */
 export interface ScriptNodeData {
   title: string;
   /** 创作要求：运行剧本节点时发给模型的指令。 */
@@ -124,6 +133,148 @@ export interface ScriptNodeData {
   body: string;
   /** 节拍：每行一条。 */
   beats: string;
+  providerId?: string;
+  model?: string;
+}
+
+/**
+ * 章节改编节点的数据形状。
+ *
+ * 输入是整章原文，输出是一集可以直接拍摄的剧本正文。
+ * 它比剧本节点多一个「已写入的剧本 id」：记住写进剧本库的是哪一个，
+ * 再写就更新那一个，而不是每次都新建。
+ */
+export interface ChapterScriptNodeData {
+  /** 集标题，例如「第 3 集 暗房」。 */
+  title: string;
+  /** 改编要求（可选）：题材、时长、主角、风格。 */
+  prompt: string;
+  /** 改编后的剧本正文。 */
+  body: string;
+  /** 已写入剧本库的剧本实体 id。 */
+  scriptId: string;
+  providerId?: string;
+  model?: string;
+}
+
+/**
+ * 角色拆解节点的数据形状。
+ *
+ * 它是「内容节点」：档案正文写在节点里，不跑也能直连下游；
+ * 跑一次（text.chat）则让模型按规范从上游原文里抽出这个角色的设定，
+ * 结果回填到「档案正文」与「结构化结果」两个字段。
+ */
+export interface CharacterProfileNodeData {
+  /** 要拆解的角色名。 */
+  characterName: string;
+  /** 来源标记（可选），例如「第 3 章 暗房」。 */
+  sourceLabel: string;
+  /** 补充要求（可选）：留空则只按规范拆解。 */
+  prompt: string;
+  /** 结构化结果（JSON 原文）：供人工核对与跨章归并。 */
+  data: string;
+  /** 档案正文：输出端口吐的就是它。 */
+  profile: string;
+  /** 已写入主体库的角色主体 id。 */
+  subjectId: string;
+  /** 角色名 → 已写入的版本（id 与描述），用来判断「内容没变就别再写一遍」。 */
+  written: Record<string, { id: string; descriptor: string }>;
+  providerId?: string;
+  model?: string;
+}
+
+/**
+ * 环境拆解节点的数据形状。
+ *
+ * 和角色拆解一样是「内容节点」：档案正文写在节点里，不跑也能直连下游；
+ * 跑一次（text.chat）则让模型从上游原文里抽出出现过的拍摄地点。
+ *
+ * 区别是一个章节里通常有好几个地点，所以档案是一批地点而不是一个。
+ */
+export interface LocationProfileNodeData {
+  /** 来源标记（可选），例如「第 3 章 暗房」。 */
+  sourceLabel: string;
+  /** 补充要求（可选）：留空则只按规范拆解。 */
+  prompt: string;
+  /** 结构化结果（JSON 原文）：供人工核对。 */
+  data: string;
+  /** 档案正文：输出端口吐的就是它。 */
+  profile: string;
+  /** 已写入主体库的地点主体 id（按档案里的地点顺序）。 */
+  subjectIds: string[];
+  /** 地点名 → 已写入的版本（id 与描述），用来判断「内容没变就别再写一遍」。 */
+  written: Record<string, { id: string; descriptor: string }>;
+  providerId?: string;
+  model?: string;
+}
+
+/**
+ * 环境变体节点的数据形状。
+ *
+ * 变体不是新地点，是同一个地点在新状态下的样子：
+ * 地点身份不变，变的只是早晚、阴晴、新旧。
+ * 所以它写进主体库时是给那条地点主体追加一个版本。
+ */
+export interface LocationVariantNodeData {
+  /** 变体属于哪个地点（写入主体库时按它归并）。 */
+  locationName: string;
+  /** 变体要求（自由文本），例如「夜晚·雨·破败」。 */
+  variant: string;
+  /** 补充要求（可选）。 */
+  prompt: string;
+  /** 变体描述正文：输出端口吐的就是它。 */
+  description: string;
+  /** 已写入主体库的地点主体 id。 */
+  subjectId: string;
+  /** 已写入的描述，用来判断「内容没变就别再写一遍」。 */
+  written: string;
+  providerId?: string;
+  model?: string;
+}
+
+/**
+ * AI 拆镜节点的数据形状。
+ *
+ * 和角色拆解、环境拆解一样是「内容节点」：分镜清单写在节点里，不跑也能直连下游；
+ * 跑一次（text.chat）则让模型从上游原文里拆出这一集的镜头。
+ *
+ * 区别是一个章节拆出来的是一批镜头，所以档案是一个列表。
+ */
+export interface ShotBreakdownNodeData {
+  /** 来源标记（可选），例如「第 3 章 暗房」。 */
+  sourceLabel: string;
+  /** 补充要求（可选）：留空则只按规范拆解。 */
+  prompt: string;
+  /** 结构化结果（JSON 原文）：供人工核对与下游组装。 */
+  data: string;
+  /** 分镜清单正文：输出端口吐的就是它。 */
+  profile: string;
+  providerId?: string;
+  model?: string;
+}
+
+/**
+ * 镜头提示词组装节点的数据形状。
+ *
+ * 它把「镜头结构 + 角色档案 + 环境档案」合成一段能直接喂给
+ * 图像 / 视频模型的出片提示词。
+ *
+ * 组装结果写在节点里（内容节点），所以不跑也能连给下游的提示词端口；
+ * 跑一次（text.chat）则让模型按《镜头提示词组装规范》重写一遍。
+ */
+export interface ShotPromptNodeData {
+  /**
+   * 要组装第几镜（1 起）。
+   *
+   * 0 表示整集全出：每镜一段提示词，段间用空行分开。
+   */
+  shotIndex: number;
+  /** 补充要求（可选）：风格倾向、模型偏好等。 */
+  prompt: string;
+  /** 组装结果：输出端口吐的就是它。 */
+  output: string;
+  /** 负向约束：下游出片节点的负向端口正是从这份约束里来。 */
+  negative: string;
   providerId?: string;
   model?: string;
 }

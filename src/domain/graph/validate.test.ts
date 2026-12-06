@@ -82,6 +82,17 @@ describe('validateBoard', () => {
     expect(broken, '应报出悬空连线').toBeDefined();
     expect(broken!.severity).toBe('warning');
   });
+
+  it('上游接了提示词时，业务节点不再要求本地手写提示词', () => {
+    const withoutUpstream = makeDoc([node('c', 'character')], []);
+    expectError(validateBoard(withoutUpstream, ctx), 'PROMPT_EMPTY');
+    // 角色拆解 → 三视图：档案正文就是提示词，本地不必再写一遍。
+    const withUpstream = makeDoc(
+      [node('p', 'character_profile', { characterName: '苏晚', profile: '角色：苏晚' }), node('c', 'character')],
+      [edge('e1', 'p', 'c', 'text', 'prompt', 'prompt')],
+    );
+    expect(validateBoard(withUpstream, ctx).filter((issue) => issue.code === 'PROMPT_EMPTY')).toEqual([]);
+  });
 });
 
 describe('视频与画质增强的连线', () => {

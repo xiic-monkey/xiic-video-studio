@@ -1932,6 +1932,17 @@ fn list_breakdown_drafts(project_id: String, script_id: String, state: State<'_,
     production::breakdown::list_drafts(&connection, &project_id, &script_id)
 }
 
+/// 列出主体的全部版本（含每一版挂的参考图）。
+///
+/// 版本是不可变的，所以要按版本逐条读出来：
+/// 界面上要显示「这一版挂了哪些参考图」，只看当前版本是不够的。
+#[tauri::command]
+fn list_subject_versions(project_id: String, subject_id: String, state: State<'_, AppState>) -> Result<Vec<Value>, String> {
+    let path = state.db_path.lock().map_err(|_| "db lock".to_string())?.clone();
+    let connection = db::open(&path)?;
+    production::subjects::list_versions(&connection, &project_id, &subject_id)
+}
+
 fn production_operation(
     project_id: String,
     change_id: String,
@@ -2391,6 +2402,7 @@ pub fn run() {
             apply_production_change,
             save_breakdown_draft,
             list_breakdown_drafts,
+            list_subject_versions,
             adopt_shot_media,
             record_production_review,
             assemble_episode,

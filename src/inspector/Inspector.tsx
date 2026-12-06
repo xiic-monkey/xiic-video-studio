@@ -67,7 +67,7 @@ export function Inspector() {
     () => (board && node ? nodeIssues(board, node.id, { providers: profiles, styleGuide: project?.styleGuide }) : []),
     [board, node, project, profiles],
   );
-  const promptable = node ? ['text', 'script', 'image', 'video', 'audio'].includes(node.type) : false;
+  const promptable = node ? ['text', 'script', 'chapter_script', 'character_profile', 'location_profile', 'location_variant', 'shot_breakdown', 'shot_prompt', 'image', 'video', 'audio'].includes(node.type) : false;
   const preview = useMemo(
     () => (node && promptable ? promptPreview(node, project?.styleGuide) : undefined),
     [node, promptable, project],

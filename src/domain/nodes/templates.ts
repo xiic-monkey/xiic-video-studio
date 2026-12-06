@@ -1,4 +1,10 @@
 import type { BoardNode } from '../types';
+import { CHAPTER_SCRIPT_JSON } from './chapterScript';
+import { CHARACTER_PROFILE_JSON } from './characterProfile';
+import { LOCATION_PROFILE_JSON } from './locationProfile';
+import { LOCATION_VARIANT_JSON } from './locationVariant';
+import { SHOT_BREAKDOWN_JSON } from './shotBreakdown';
+import { SHOT_PROMPT_JSON } from './shotPrompt';
 
 /**
  * 业务化节点的提示词模板。
@@ -157,10 +163,194 @@ export function scriptInstruction(node: BoardNode): string {
   ].join('');
 }
 
+/**
+ * 角色拆解节点的输出规范。
+ *
+ * 角色名直接写进规范文本：instructionFor 拿得到整个节点，
+ * 所以不需要动提示词编译那一层就能把「这次拆谁」告诉模型。
+ *
+ * 规范里有三道防幻觉的闸：
+ * - found：原文没这人就明说没找到，不许编；
+ * - evidence：必须逐字引用原文，给人核对；
+ * - conflicts：让模型自己报告前后不一致，喂给跨章归并。
+ */
+export function characterProfileInstruction(node: BoardNode): string {
+  const name = String((node.data as { characterName?: string }).characterName ?? '').trim();
+  const source = String((node.data as { sourceLabel?: string }).sourceLabel ?? '').trim();
+  return [
+    '（角色拆解规范）',
+    `本次只拆解一个角色：${name}`,
+    source ? `原文来源：${source}` : '',
+    '从下面的原文中提取这个角色的设定，遵守：',
+    '1. 只写原文能佐证的内容。原文没有写的字段留空字符串或空数组，不要推测、不要补全、不要写「未提及」。',
+    '2. 原文里没有出现这个角色时，found 填 false，其余字段全部留空。',
+    '3. 其他角色只在 relations 和 appearances 里提及名字，不要展开他们的设定。',
+    '4. appearance 要具体：年龄段、脸型、体型、发型、服装、显著特征。',
+    '5. evidence 必须逐字引用原文中的句子（不要改写、不要加解释），供人工核对。',
+    '6. 原文对同一角色的描述前后不一致时，写进 conflicts，并写清两处分别是什么。',
+    '只输出一个 JSON 对象，不要用代码块包裹，不要输出 JSON 以外的任何内容。',
+    `格式：${CHARACTER_PROFILE_JSON}`,
+  ].join('\n');
+}
+
+/**
+ * 章节改编节点的输出规范。
+ *
+ * 规范里最要紧的两条：
+ * - 「每行一个动作或台词」：生产线的拆镜草案按非空行切镜头，
+ *   这样改编完的正文不用再手工整理就能拆；
+ * - 「只用原文里有的情节」：改编是压缩，不是续写。
+ */
+export function chapterScriptInstruction(node: BoardNode): string {
+  const title = String((node.data as { title?: string }).title ?? '').trim();
+  return [
+    '（章节改编规范）',
+    '你是短剧编剧。把一个章节改编成适合 1-3 分钟竖屏短剧的一集：保留主线冲突、人物动机、可视动作与结尾钩子；删去冗余叙述。',
+    title ? `本集标题：${title}；` : '',
+    '从下面的章节原文中改编，遵守：',
+    '1. 只用原文里已有的情节、人名与设定，不要新增人物与支线。',
+    '2. 输出可拍摄的剧本正文，格式要求：',
+    '   - 每行一个动作或台词，一个非空行就是一个镜头单元；',
+    '   - 场次单独一行标题，格式为「第 N 场 地点 · 时间」；',
+    '   - 台词单独成行，用中文引号包住；',
+    '   - 不要写小节标题、编号、镜头说明与任何解释文字。',
+    '3. 必须用中文。',
+    '只输出一个 JSON 对象，不要用代码块包裹，不要输出 JSON 以外的任何内容。',
+    `格式：${CHAPTER_SCRIPT_JSON}`,
+  ].join('\n');
+}
+
+/**
+ * 环境拆解节点的输出规范。
+ *
+ * 防幻觉的闸和角色拆解一样：
+ * - 只写原文能佐证的空间，不许把「暗示」写成「设定」；
+ * - evidence 必须逐字引用原文；
+ * - 地点名用原文里的叫法，跨章合并靠它。
+ *
+ * 地点状态用自由文本：时段、天气、新旧能任意组合，
+ * 拆成固定枚举会让模型在组合里挑一个、把其余丢掉。
+ */
+export function locationProfileInstruction(node: BoardNode): string {
+  const source = String((node.data as { sourceLabel?: string }).sourceLabel ?? '').trim();
+  return [
+    '（环境拆解规范）',
+    '你是短剧美术指导。从下面的章节原文里抽出出现过的拍摄地点，遵守：',
+    '1. 只写原文能佐证的空间。原文没写的字段留空字符串或空数组，不要推测、不要补全、不要写「未提及」。',
+    '2. 原文里没有出现拍摄地点时，locations 填空数组。',
+    '3. name 用原文里的叫法（同一个地方在不同章节可能叫法不同，保持原文写法，人工再合并）。',
+    '4. description 写这个空间本身：格局、陈设、材质、光线基调；不要写剧情，不要写角色。',
+    '5. states 写原文里出现过的环境状态，自由文本，可以写多条，例如「夜晚，雨」「白天，晴」「破败」。',
+    '6. evidence 必须逐字引用原文中的句子（不要改写、不要加解释），供人工核对。',
+    source ? `原文来源：${source}` : '',
+    '只输出一个 JSON 对象，不要用代码块包裹，不要输出 JSON 以外的任何内容。',
+    `格式：${LOCATION_PROFILE_JSON}`,
+  ].join('\n');
+}
+
+/**
+ * 环境变体节点的输出规范。
+ *
+ * 最要紧的一条：地点身份不变，只改状态。
+ * 模型很容易顺手把空间也改了（把暗房改成仓库），所以这里写死。
+ */
+export function locationVariantInstruction(node: BoardNode): string {
+  const name = String((node.data as { locationName?: string }).locationName ?? '').trim();
+  const variant = String((node.data as { variant?: string }).variant ?? '').trim();
+  return [
+    '（环境变体规范）',
+    '你是短剧美术指导。给出下面这个地点在指定状态下的环境设定描述，遵守：',
+    name ? `地点：${name}` : '',
+    variant ? `本次状态：${variant}` : '',
+    '1. 保持地点的空间结构、陈设与材质不变，只改变状态与光线：时间、天气、整洁或破败、季节。',
+    '2. 不要新增原文里没有的空间，不要写人物与剧情。',
+    '3. 用中文，150 字以内，写成可以直接交给美术或图像模型的一段设定。',
+    '4. locationName 填这个地点的名字，description 填设定描述。',
+    '只输出一个 JSON 对象，不要用代码块包裹，不要输出 JSON 以外的任何内容。',
+    `格式：${LOCATION_VARIANT_JSON}`,
+  ].join('\n');
+}
+
+/**
+ * AI 拆镜节点的输出规范。
+ *
+ * 拆镜和前面几个节点最大的不同：产物是一个列表，
+ * 而且列表里的每一项要能直接喂给下游的镜头提示词组装节点。
+ *
+ * 约束里有两条是行业惯例：
+ * - 一场戏 3–12 个镜头，多了观众记不住，少了撑不起一场戏；
+ * - 总时长不超过 90 秒：竖屏短剧的「一集」就是这个量级。
+ *
+ * 防幻觉的闸和角色拆解一样：只用原文里已有的情节，不许编。
+ */
+export function shotBreakdownInstruction(node: BoardNode): string {
+  const source = String((node.data as { sourceLabel?: string }).sourceLabel ?? '').trim();
+  return [
+    '（分镜拆解规范）',
+    '你是短剧分镜导演。把上面的剧本正文拆成这一集的镜头，遵守：',
+    source ? `原文来源：${source}` : '',
+    '1. 只用正文里已有的情节、人物与台词，不要新增剧情，不要改台词原文。',
+    '2. 镜头数量控制在 3 到 12 个之间，总时长不超过 90 秒。',
+    '3. 每个镜头必须写清：',
+    '   - framing（景别）：远景、全景、中景、中近景、近景、特写；',
+    '   - cameraMotion（运镜）：静止、跟拍、推、拉、摇、移、手持，写清楚怎么动；',
+    '   - durationSeconds（时长）：1 到 8 的整数秒；',
+    '   - action（动作）：只写画面里看得见的主体动作与环境变化，不写心理活动；',
+    '   - dialogue（台词）：正文里这一镜对应的台词原文，没有就留空字符串；',
+    '   - characters（出场角色）：角色名数组，用正文里的叫法；',
+    '   - audioCue（音效）：这一镜的环境声与关键音效；',
+    '   - emotionalBeat（情绪）：这一镜承载的情绪；',
+    '   - hook（钩子）：这一镜埋的悬念或转折，没有就留空字符串。',
+    '4. 竖屏友好：构图要能在 9:16 里站得住，主体不要横排。',
+    '5. 必须用中文（framing 等字段的值也用中文）。',
+    '只输出一个 JSON 对象，不要用代码块包裹，不要输出 JSON 以外的任何内容。',
+    `格式：${SHOT_BREAKDOWN_JSON}`,
+  ].join('\n');
+}
+
+/**
+ * 镜头提示词组装节点的输出规范。
+ *
+ * 它把三样东西合成一段能直接喂给图像 / 视频模型的提示词：
+ * 镜头结构（景别、运镜、时长、动作、台词、角色、音效、情绪）、
+ * 角色档案（外貌、服装、性格）、环境档案（空间、光线）。
+ *
+ * 规范里最要紧的两条：
+ * - 只用给定的信息，不许自己加人物、场景或剧情；
+ * - 台词写进「speaking / says」这类表演描述，不要写进画面文字 ——
+ *   图像模型分不清「她说的是台词」和「画面上写着这句话」。
+ */
+export function shotPromptInstruction(node: BoardNode): string {
+  const index = Number((node.data as { shotIndex?: number }).shotIndex ?? 0);
+  const all = index <= 0;
+  return [
+    '（镜头提示词组装规范）',
+    '你是短剧的分镜提示词写手。把给定的镜头结构、角色档案与环境档案合成出片提示词，遵守：',
+    all
+      ? '本次组装全部镜头：prompt 里每镜一段，段与段之间空一行。'
+      : `本次只组装第 ${index} 个镜头：prompt 里只有这一段。`,
+    '1. 只用给定的信息，不新增人物、场景、道具与剧情，不改台词原文。',
+    '2. 每段包含：景别、运镜、时长、可见动作、角色外貌与服装、环境与光线、情绪。',
+    '3. 台词写进表演描述（例如「她低声说：…」），不要写成画面上的文字；不要出现字幕、招牌、水印。',
+    '4. 有角色档案时，把该角色的固定外貌与服装写进去，保证同一个角色在各个镜头里长得一样。',
+    '5. 有环境档案时，把空间陈设与光线基调写进去。',
+    '6. negative 写这一组共同的负向约束（不要字幕、招牌、水印、多余人物等）；只有一段时也照写。',
+    '7. 用中文写。',
+    '只输出一个 JSON 对象，不要用代码块包裹，不要输出 JSON 以外的任何内容。',
+    `格式：${SHOT_PROMPT_JSON}`,
+  ].join('\n');
+}
+
 /** 业务节点 → 追加到提示词里的规范文本。 */
 export function instructionFor(node: BoardNode): string | undefined {
   switch (node.type) {
     case 'script': return scriptInstruction(node);
+    case 'chapter_script': return chapterScriptInstruction(node);
+    case 'character_profile': return characterProfileInstruction(node);
+    case 'location_profile': return locationProfileInstruction(node);
+    case 'location_variant': return locationVariantInstruction(node);
+    case 'shot_breakdown': return shotBreakdownInstruction(node);
+    case 'shot_prompt': return shotPromptInstruction(node);
     case 'character': return characterSheetInstruction(node);
     case 'storyboard': return storyboardGridInstruction(node);
     case 'expression': return expressionSheetInstruction(node);

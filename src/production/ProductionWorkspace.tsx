@@ -45,12 +45,12 @@ export function ProductionWorkspace({ projectId, boardId }: { projectId?: string
     finally { setBusy(false); }
   }
 
-  async function addSubject(name: string, kind: string, descriptor: string) {
+  async function addSubject(name: string, kind: string, descriptor: string, references: string[] = []) {
     if (!projectId) return;
     setBusy(true); setError('');
     try {
       const id = `subject_${crypto.randomUUID()}`;
-      await applyProductionChange(projectId, crypto.randomUUID(), { [id]: 0 }, [{ id, kind: 'subject', op: 'createSubjectVersion', payload: { name, kind, aliases: [], version: { ordinal: 1, descriptor, references: [] } } }]);
+      await applyProductionChange(projectId, crypto.randomUUID(), { [id]: 0 }, [{ id, kind: 'subject', op: 'createSubjectVersion', payload: { name, kind, aliases: [], version: { ordinal: 1, descriptor, references: references.map((assetId) => ({ assetId })) } } }]);
       await refresh();
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setBusy(false); }
@@ -133,7 +133,7 @@ export function ProductionWorkspace({ projectId, boardId }: { projectId?: string
     <ScriptPanel projectId={projectId} scripts={scripts} shots={shots} busy={busy} onImport={() => void importScript()} onRefresh={refresh} onDelete={(entity) => void deleteEntity(entity)} />
   </div>
   <div hidden={tab !== 'subjects'}>
-    <SubjectLibrary projectId={projectId} subjects={subjects} busy={busy} onAdd={(name, kind, descriptor) => void addSubject(name, kind, descriptor)} onRefresh={() => void refresh()} onDelete={(entity) => void deleteEntity(entity)} />
+    <SubjectLibrary projectId={projectId} subjects={subjects} busy={busy} onAdd={(name, kind, descriptor, references) => void addSubject(name, kind, descriptor, references)} onRefresh={() => void refresh()} onDelete={(entity) => void deleteEntity(entity)} />
   </div>
   <div hidden={tab !== 'shots'}>
     <ShotList projectId={projectId} boardId={boardId} entities={entities} shots={shots} subjects={subjects} busy={busy} onAdd={() => void addShot()} onRefresh={() => void refresh()} onDelete={(entity) => void deleteEntity(entity)} />

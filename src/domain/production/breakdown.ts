@@ -1,4 +1,4 @@
-export interface BreakdownShot { localId: string; source: { startLine: number; endLine: number }; action: string; dialogue: string; subjectRefs: string[] }
+export interface BreakdownShot { localId: string; source: { startLine: number; endLine: number }; action: string; dialogue: string; subjectRefs: string[]; sceneHeading?: string }
 export interface BreakdownDraft { scriptId: string; scriptRevision: number; shots: BreakdownShot[]; subjects: string[] }
 export interface BreakdownDiff { added: BreakdownShot[]; changed: BreakdownShot[]; unchanged: BreakdownShot[]; ambiguous: BreakdownShot[] }
 export interface AppliedBreakdownShot extends BreakdownShot { entityId: string; selected?: unknown; bindings?: unknown; title?: string }
@@ -12,19 +12,47 @@ export interface BreakdownThreeWayDiff {
   ambiguous: BreakdownShot[];
 }
 
+/**
+ * 场次标题行（第 N 场 地点 · 时间）。
+ *
+ * 章节改编的剧本正文用它标记场次，但它本身不是一个可拍的动作：
+ * 按行拆镜时不能把它当成一个空镜头。
+ */
+export function isSceneHeading(text: string): boolean {
+  return /^第\s*[0-9零一二三四五六七八九十百]+\s*场/.test(text.trim());
+}
+
+/**
+ * 按非空行切出镜头草案。
+ *
+ * 场次标题行不产镜头，但它标出了这一段的场次：
+ * 生产线的场次是人工建的（没有自动分场），所以草案里带着场次标题，
+ * 用户才能照着它把镜头分到对应的场里——标题直接丢掉就断了这条线索。
+ */
 export function makeLocalBreakdownDraft(scriptId: string, scriptRevision: number, body: string): BreakdownDraft {
-  const lines = body.replace(/\r\n?/g, '\n').split('\n').map((text, index) => ({ text: text.trim(), line: index + 1 })).filter((line) => line.text);
+  const rows = body.replace(/\r\n?/g, '\n').split('\n').map((text, index) => ({ text: text.trim(), line: index + 1 })).filter((line) => line.text);
+  const shots: BreakdownShot[] = [];
+  let sceneHeading = '';
+  for (const row of rows) {
+    if (isSceneHeading(row.text)) {
+      sceneHeading = row.text;
+      continue;
+    }
+    if (shots.length >= 100) break;
+    shots.push({
+      localId: `local-shot-${shots.length + 1}`,
+      source: { startLine: row.line, endLine: row.line },
+      action: row.text,
+      dialogue: /[“”"「」:：]/.test(row.text) ? row.text : '',
+      subjectRefs: [],
+      sceneHeading,
+    });
+  }
   return {
     scriptId,
     scriptRevision,
     subjects: [],
-    shots: lines.slice(0, 100).map((line, index) => ({
-      localId: `local-shot-${index + 1}`,
-      source: { startLine: line.line, endLine: line.line },
-      action: line.text,
-      dialogue: /[“”"「」:：]/.test(line.text) ? line.text : '',
-      subjectRefs: [],
-    })),
+    shots,
   };
 }
 

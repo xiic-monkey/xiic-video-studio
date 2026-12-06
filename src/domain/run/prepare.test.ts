@@ -104,6 +104,50 @@ describe('prepareRun', () => {
     expect(outcome.request.promptSnapshot.text).toBe('氛围：压抑');
   });
 
+  it('角色拆解：原文进、规范进，角色名也进（上游文本素材不用先跑）', () => {
+    const doc = makeDoc(
+      [
+        node('src', 'text_source', { text: '第三章 暗房。苏晚左手腕上有一道旧疤。' }),
+        node('p', 'character_profile', { characterName: '苏晚' }),
+      ],
+      [edge('e1', 'src', 'p', 'text', 'prompt', 'prompt')],
+    );
+    const outcome = prepareRun(doc, 'p', deps());
+    if (!outcome.ok) throw new Error(outcome.issues.map((issue) => issue.message).join('；'));
+    expect(outcome.request.capability).toBe('text.chat');
+    const text = outcome.request.promptSnapshot.text;
+    // 原文在最前，规范（含角色名）在最后。
+    expect(text.startsWith('第三章 暗房。苏晚左手腕上有一道旧疤。')).toBe(true);
+    expect(text).toContain('本次只拆解一个角色：苏晚');
+    expect(text).toContain('（角色拆解规范）');
+    // 原文只出现一次：补充要求里用了 {{text}} 会导致原文被追加两遍。
+    expect(text.split('第三章 暗房').length - 1).toBe(1);
+  });
+
+  it('引用 {{text}} 时上游原文不会被追加两遍', () => {
+    // 上游从「提示词」端口接进来时，prompt 与 text 是同一份内容。
+    // 模板里写了 {{text}} 就不能再自动追加 {{prompt}}，否则原文会重复两遍。
+    const doc = makeDoc(
+      [node('src', 'text_source', { text: '第三章 暗房。' }), node('p', 'chapter_script', { title: '第 3 集' })],
+      [edge('e1', 'src', 'p', 'text', 'prompt', 'prompt')],
+    );
+    const outcome = prepareRun(doc, 'p', deps());
+    if (!outcome.ok) throw new Error(outcome.issues.map((issue) => issue.message).join('；'));
+    const text = outcome.request.promptSnapshot.text;
+    expect(text.split('第三章 暗房').length - 1).toBe(1);
+  });
+
+  it('补充要求里写 {{ text }}（带空格）也不会让原文重复两遍', () => {
+    const doc = makeDoc(
+      [node('src', 'text_source', { text: '第三章 暗房。' }), node('p', 'chapter_script', { prompt: '按这个改写：{{ text }}' })],
+      [edge('e1', 'src', 'p', 'text', 'prompt', 'prompt')],
+    );
+    const outcome = prepareRun(doc, 'p', deps());
+    if (!outcome.ok) throw new Error(outcome.issues.map((issue) => issue.message).join('；'));
+    const text = outcome.request.promptSnapshot.text;
+    expect(text.split('第三章 暗房').length - 1).toBe(1);
+  });
+
   it('朗读文本：上游接进「文本」端口时替换台词，不拼在后面', () => {
     // 拼在后面会把整段剧本、整份角色设定当成台词一起念出来。
     const doc = makeDoc(

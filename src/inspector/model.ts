@@ -31,7 +31,7 @@ export function pruneCommandsForMode(doc: BoardDoc, nodeId: string, mode: VideoM
 export function candidateKind(nodeType: string): CandidateKind {
   if (nodeType === 'video' || nodeType === 'upscale') return 'video';
   if (nodeType === 'audio') return 'audio';
-  if (nodeType === 'text' || nodeType === 'script') return 'text';
+  if (nodeType === 'text' || nodeType === 'script' || nodeType === 'chapter_script' || nodeType === 'character_profile' || nodeType === 'location_profile' || nodeType === 'location_variant' || nodeType === 'shot_breakdown' || nodeType === 'shot_prompt') return 'text';
   return 'image';
 }
 

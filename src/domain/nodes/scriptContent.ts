@@ -21,6 +21,41 @@ export function scriptContent(node: BoardNode | undefined): { script: string; be
 }
 
 /**
+ * 宽松解析 JSON。
+ *
+ * 模型偶尔会在 JSON 外面裹一层 ```json 代码块，先剥掉再解析。
+ * 解析不出来（或不是对象）时返回 undefined，交给调用方决定兜底策略：
+ * 剧本节点按纯文本兜底，角色拆解节点宁可不回填。
+ */
+export function parseJsonLoose(text: string): unknown | undefined {
+  const trimmed = text.trim();
+  if (!trimmed) return undefined;
+  const fenced = trimmed.match(/^```[a-zA-Z]*\s*([\s\S]*?)\s*```$/);
+  const candidate = fenced ? fenced[1] : trimmed;
+  try {
+    const parsed = JSON.parse(candidate);
+    if (!parsed || typeof parsed !== 'object') return undefined;
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 宽松解析 JSON，但只接受对象。
+ *
+ * 数组不是对象（`typeof [] === 'object'` 会骗过类型判断）：
+ * 模型偶尔把档案类结果返回成数组，
+ * 那种产物不能当成「空的档案」——它会让回填把用户手写的内容抹掉。
+ * 这里直接拒绝，调用方按「解析不出来」处理。
+ */
+export function parseJsonObjectLoose(text: string): Record<string, unknown> | undefined {
+  const parsed = parseJsonLoose(text);
+  if (!parsed || Array.isArray(parsed)) return undefined;
+  return parsed as Record<string, unknown>;
+}
+
+/**
  * 解析运行产物。
  *
  * 模型按规范输出 JSON；解析不出 JSON 时按纯文本兜底：
@@ -29,16 +64,8 @@ export function scriptContent(node: BoardNode | undefined): { script: string; be
 export function parseScriptPayload(text: string): { script: string; beats: string } | undefined {
   const trimmed = text.trim();
   if (!trimmed) return undefined;
-  // 模型偶尔会在 JSON 外面裹一层 ```json 代码块。
-  const fenced = trimmed.match(/^```[a-zA-Z]*\s*([\s\S]*?)\s*```$/);
-  const candidate = fenced ? fenced[1] : trimmed;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(candidate);
-  } catch {
-    return { script: trimmed, beats: '' };
-  }
-  if (!parsed || typeof parsed !== 'object') return { script: trimmed, beats: '' };
+  const parsed = parseJsonLoose(trimmed);
+  if (!parsed) return { script: trimmed, beats: '' };
   const record = parsed as Record<string, unknown>;
   const script = typeof record.script === 'string' ? record.script : '';
   const beats = beatsToText(record.beats);

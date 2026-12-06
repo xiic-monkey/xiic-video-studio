@@ -37,6 +37,21 @@ export function effectiveSourceType(node: BoardNode, portKey: string, declared: 
 
 const KIND_LABEL: Record<string, string> = { image: '图片', video: '视频', audio: '音频' };
 
+/**
+ * 这个节点是否已经有上游提示词连线。
+ *
+ * 业务化节点（三视图、九宫格…）的提示词端口本来就能接上游文本，
+ * 连了上游就不该再要求本地手写，否则「角色拆解 → 三视图」这类链永远跑不起来。
+ */
+function hasInboundPrompt(doc: BoardDoc, node: BoardNode): boolean {
+  const targetDef = getNodeDefinition(node.type);
+  return Object.values(doc.edges).some((edge) => {
+    if (edge.target !== node.id) return false;
+    const port = targetDef?.inputs.find((item) => item.key === edge.targetPort);
+    return port?.role === 'prompt';
+  });
+}
+
 export function validateBoard(doc: BoardDoc, ctx: NodeContext): Issue[] {
   const issues: Issue[] = [];
   for (const node of Object.values(doc.nodes)) {
@@ -45,7 +60,7 @@ export function validateBoard(doc: BoardDoc, ctx: NodeContext): Issue[] {
       issues.push({ code: 'GRAPH_UNKNOWN_NODE', message: `未知节点类型 ${node.type}`, severity: 'error', nodeId: node.id });
       continue;
     }
-    issues.push(...def.validate(node, ctx));
+    issues.push(...def.validate(node, { ...ctx, hasUpstreamPrompt: hasInboundPrompt(doc, node) }));
   }
 
   for (const item of Object.values(doc.edges)) {

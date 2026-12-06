@@ -1,6 +1,12 @@
 import { sha256Json } from '../hash';
 import { sourceNodeKindFor } from '../nodes/definitions';
+import { chapterScriptBody } from '../nodes/chapterScript';
+import { characterProfileContent } from '../nodes/characterProfile';
+import { locationProfileContent } from '../nodes/locationProfile';
+import { locationVariantContent } from '../nodes/locationVariant';
 import { scriptContent } from '../nodes/scriptContent';
+import { shotBreakdownContent } from '../nodes/shotBreakdown';
+import { shotPromptContent } from '../nodes/shotPrompt';
 import type { BoardNode, RunRecord } from '../types';
 
 /**
@@ -53,6 +59,41 @@ export function resolveInlineText(node: BoardNode | undefined, portKey: string):
     const text = node.data.text;
     if (typeof text !== 'string' || !text.trim()) return undefined;
     return text;
+  }
+  if (node.type === 'character_profile') {
+    if (portKey !== 'text') return undefined;
+    const profile = characterProfileContent(node);
+    return profile || undefined;
+  }
+  if (node.type === 'chapter_script') {
+    if (portKey !== 'script') return undefined;
+    const body = chapterScriptBody(node);
+    return body || undefined;
+  }
+  if (node.type === 'location_profile') {
+    if (portKey !== 'text') return undefined;
+    const profile = locationProfileContent(node);
+    return profile || undefined;
+  }
+  if (node.type === 'location_variant') {
+    if (portKey !== 'text') return undefined;
+    const description = locationVariantContent(node);
+    return description || undefined;
+  }
+  if (node.type === 'shot_breakdown') {
+    // 「结构化镜头」端口吐的是 JSON 原文，下游要按镜头索引取字段。
+    if (portKey === 'data') {
+      const data = String(node.data.data ?? '').trim();
+      return data || undefined;
+    }
+    if (portKey !== 'shots') return undefined;
+    const profile = shotBreakdownContent(node);
+    return profile || undefined;
+  }
+  if (node.type === 'shot_prompt') {
+    if (portKey !== 'prompt') return undefined;
+    const output = shotPromptContent(node);
+    return output || undefined;
   }
   if (node.type !== 'script') return undefined;
   const content = scriptContent(node);

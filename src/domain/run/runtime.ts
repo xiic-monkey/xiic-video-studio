@@ -103,6 +103,12 @@ export function providerKeysUnavailable(providerName: string, keys: ProviderKey[
 export function runCapability(doc: BoardDoc, node: BoardNode): string | undefined {
   if (node.type === 'text') return 'text.chat';
   if (node.type === 'script') return 'text.chat';
+  if (node.type === 'chapter_script') return 'text.chat';
+  if (node.type === 'character_profile') return 'text.chat';
+  if (node.type === 'location_profile') return 'text.chat';
+  if (node.type === 'location_variant') return 'text.chat';
+  if (node.type === 'shot_breakdown') return 'text.chat';
+  if (node.type === 'shot_prompt') return 'text.chat';
   if (node.type === 'audio') return 'audio.tts';
   if (node.type === 'video') return 'video.generate';
   if (node.type === 'upscale') return 'video.upscale';

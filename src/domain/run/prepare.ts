@@ -233,10 +233,15 @@ export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps): Pr
   const template0 = upstreamSpeech
     ? (String(node.data.prompt ?? '').trim() ? String(node.data.prompt) : '{{text}}')
     : String(node.data.prompt ?? node.data.text ?? '');
+  // 模板里已经引用过的变量：口径要和 compilePrompt 一致（允许 {{ 变量 }} 里的空格）。
+  const referenced = new Set(Array.from(template0.matchAll(/\{\{\s*([\w.]+)\s*\}\}/g)).map((match) => match[1]));
+  // 上游从「提示词」端口接进来时，prompt 与 text 是同一份内容，只能算一次。
   const appendable = Object.keys(variables).filter(
-    (key) => key !== 'system' && !(key === 'text' && variables.prompt),
+    (key) => key !== 'system'
+      && !(key === 'text' && variables.prompt)
+      && !(key === 'prompt' && referenced.has('text')),
   );
-  const unreferenced = appendable.filter((key) => !template0.includes(`{{${key}}}`));
+  const unreferenced = appendable.filter((key) => !referenced.has(key));
   let template = template0;
   if (unreferenced.length) {
     const suffix = unreferenced.map((key) => `{{${key}}}`).join('\n');
