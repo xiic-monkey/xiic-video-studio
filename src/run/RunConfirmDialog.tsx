@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { DUB_ENHANCEMENT_OPTIONS, DUB_TARGET_LANGUAGES } from '../domain/providers/catalog';
 import type { RunRequestDraft } from '../domain/run/prepare';
 import { Dialog } from '../ui/Dialog';
 import { useRunController } from './controller';
@@ -9,6 +10,7 @@ const CAPABILITY_LABEL: Record<string, string> = {
   'image.edit': '图片编辑',
   'video.generate': '视频生成',
   'video.upscale': '画质增强',
+  'video.dub': '视频翻配',
   'audio.tts': '语音合成',
 };
 
@@ -20,6 +22,11 @@ const TIER_LABEL: Record<string, string> = {
   final: '成片（重新生成）',
   finalFromDraft: '成片（沿用草稿定稿）',
 };
+
+/** 选项表里查中文名：查不到就把原值显示出来，不能显示成空白。 */
+function labelOf(options: Array<{ label: string; value: string }>, value: string): string {
+  return options.find((option) => option.value === value)?.label ?? value;
+}
 
 function paramLines(request: RunRequestDraft): string[] {
   const params = request.params;
@@ -40,6 +47,11 @@ function paramLines(request: RunRequestDraft): string[] {
       return [
         `目标分辨率 ${String(params.resolution ?? '')}${params.fps ? ` · ${String(params.fps)}fps` : ' · 保持原片帧率'}`,
         `码率档 ${String(params.bitrateLevel ?? '')}`,
+      ];
+    case 'video.dub':
+      return [
+        `翻成${labelOf(DUB_TARGET_LANGUAGES, String(params.targetLanguage ?? ''))}`,
+        `人声增强 ${labelOf(DUB_ENHANCEMENT_OPTIONS, String(params.dialogueEnhancement ?? ''))}`,
       ];
     case 'audio.tts':
       return [`音色 ${String(params.voice ?? '')} · ${String(params.format ?? '')} · ${[...String(params.text ?? '')].length} 字符`];
@@ -81,8 +93,12 @@ export function RunConfirmDialog() {
       {pending && (
         <div ref={bodyRef}>
           <header>
-            <h2>运行「{pending.label.nodeTitle}」</h2>
-            <p className="confirm-sub">这次会真实调用模型并产生费用。</p>
+            <h2>{pending.regenerate ? '重新生成' : '运行'}「{pending.label.nodeTitle}」</h2>
+            {pending.regenerate && (
+              // 只在「重新生成」时补一句：这里唯一没在别处说明的信息是缓存会被跳过。
+              // 费用不重复强调——下面「预计费用」一栏已经写了。
+              <p className="confirm-sub">跳过缓存，直接重新调用模型。</p>
+            )}
           </header>
           <dl className="confirm-body">
             <div><dt>能力</dt><dd>{CAPABILITY_LABEL[pending.request.capability] ?? pending.request.capability}</dd></div>
@@ -103,7 +119,9 @@ export function RunConfirmDialog() {
           )}
           <footer className="confirm-actions">
             <button type="button" className="studio-button secondary" onClick={dismissRun}>取消</button>
-            <button type="button" className="studio-button" onClick={() => void confirmRun()}>确认运行</button>
+            <button type="button" className="studio-button" onClick={() => void confirmRun()}>
+              {pending.regenerate ? '确认重新生成' : '确认运行'}
+            </button>
           </footer>
         </div>
       )}

@@ -5,6 +5,7 @@ import {
   autoModels, effectiveCapability, effectiveModel, keyIsCooling, planRoute, type RoutePlan,
 } from '../providers/routing';
 import type { Issue } from '../nodes/types';
+import { resolveSheetSpec } from '../nodes/sheet';
 import type {
   BoardDoc, BoardNode, ModelCapability, ModelConfig, ProtocolId, ProviderKey, ProviderProfile,
   RunRecord, RunStatus, StyleGuide,
@@ -21,6 +22,15 @@ const BUSINESS_IMAGE_NODES = new Set([
 
 /** 永远走图片编辑的节点：局部重绘需要源图 + 蒙版。 */
 const EDIT_ONLY_NODES = new Set(['inpaint']);
+
+/**
+ * 画幅由「设定图版式」决定的节点。
+ *
+ * 三视图和造型变体都是一整张设定稿：横版就是 1536×1024，竖版就是 1024×1536。
+ * 换装稿必须和母版三视图同画幅——业内换装流程就是这么做的，
+ * 版式一换，模型就会自己重新构图，同一个角色在不同稿子里长得都不一样。
+ */
+const SHEET_SIZED_NODES = new Set(['character', 'variant']);
 
 /**
  * 草稿档的固定分辨率。
@@ -112,6 +122,7 @@ export function runCapability(doc: BoardDoc, node: BoardNode): string | undefine
   if (node.type === 'audio') return 'audio.tts';
   if (node.type === 'video') return 'video.generate';
   if (node.type === 'upscale') return 'video.upscale';
+  if (node.type === 'dub') return 'video.dub';
   if (EDIT_ONLY_NODES.has(node.type)) return 'image.edit';
   if (BUSINESS_IMAGE_NODES.has(node.type) || node.type === 'image') {
     const edited = Object.values(doc.edges).some((edge) =>
@@ -195,7 +206,7 @@ export function nodeParams(
   node: BoardNode,
   capability: string,
   model?: { id: string; capability?: ModelCapability },
-  context?: { runs?: readonly RunRecord[] },
+  context?: { runs?: readonly RunRecord[]; doc?: BoardDoc },
 ): Record<string, unknown> {
   const limit = model?.capability;
   // 目录里声明并在 Inspector 渲染的参数（speed / quality 等）必须真的下发。
@@ -221,9 +232,13 @@ export function nodeParams(
     }
     case 'image.generate':
     case 'image.edit': {
-      const layout = String(node.data.layout ?? '');
-      const size = node.type === 'character'
-        ? (layout === 'portrait' ? '1024x1536' : '1536x1024')
+      // 设定图类节点（三视图、造型变体）的画幅由版式决定，不由 size 决定：
+      // 换装稿必须和母版三视图同画幅，否则模型会把横版设定图重排成竖版拼贴。
+      const sheet = SHEET_SIZED_NODES.has(node.type)
+        ? resolveSheetSpec(context?.doc, node)
+        : undefined;
+      const size = sheet
+        ? (sheet.layout === 'portrait' ? '1024x1536' : '1536x1024')
         : String(node.data.size ?? '1024x1536');
       return {
         ...catalog,
@@ -283,6 +298,16 @@ export function nodeParams(
         bitrateLevel: String(node.data.bitrateLevel ?? catalog.bitrateLevel ?? 'medium'),
       };
     }
+    case 'video.dub': {
+      // 翻配也没有提示词：目标语言与人声增强档位必须真的发出去，
+      // 否则上游会按默认语言翻、也不做背景压低。
+      // 空串按「没填」处理：留空的字段不能把空值发给上游。
+      const targetLanguage = String(node.data.targetLanguage ?? '').trim()
+        || String(catalog.targetLanguage ?? '').trim() || 'zh';
+      const dialogueEnhancement = String(node.data.dialogueEnhancement ?? '').trim()
+        || String(catalog.dialogueEnhancement ?? '').trim() || 'off';
+      return { ...catalog, targetLanguage, dialogueEnhancement };
+    }
     default:
       return { ...catalog };
   }
@@ -309,7 +334,7 @@ export function buildCacheContext(input: BuildCacheContextInput): CacheContext {
       params: nodeParams(node, capability, resolution.ok ? {
         id: resolution.resolved.modelId,
         capability: resolution.resolved.capability,
-      } : undefined, { runs: input.runs }),
+      } : undefined, { runs: input.runs, doc: input.doc }),
     };
   }
   // promptHashes 留空：computeCacheKey 会退回到节点自身的 prompt/text，

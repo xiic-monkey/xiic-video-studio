@@ -2351,7 +2351,12 @@ pub fn run() {
                     ),
                     data_dir: state.data_dir.clone(),
                 };
-                jobs::resume_pending_on_start(handle, &owned);
+                jobs::resume_pending_on_start(handle.clone(), &owned);
+                // 同步生图不建 job 行：进程被换掉时正在跑的请求会被硬生生打断，
+                // 记录永远停在 running，界面就一直显示「生成中」。
+                // 必须在恢复扫描之后做：那一步会把异步任务重新接上（有活 job 行），
+                // 对账只看「没有活任务却还挂着」的记录，两者不会互相误伤。
+                runs::reconcile_orphan_runs(&handle, &owned, Utc::now());
             }
             Ok(())
         })

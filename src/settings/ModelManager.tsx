@@ -11,6 +11,7 @@ const CAPABILITY_LABEL: Record<string, string> = {
   'image.generate': '生图',
   'image.edit': '图片编辑',
   'video.generate': '视频',
+  'video.dub': '翻配',
   'audio.tts': '语音',
 };
 

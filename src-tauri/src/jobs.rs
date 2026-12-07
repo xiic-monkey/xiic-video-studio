@@ -4,6 +4,7 @@ use crate::runs::{self, RunRecord, StartRunRequest};
 use crate::AppState;
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
@@ -249,8 +250,27 @@ pub fn cancel(app: &AppHandle, state: &AppState, run_id: &str) {
 }
 
 /// 启动时恢复未完成的远端任务：已有远端 task_id 的续轮询，没拿到 task_id 的判定为提交中断。
+///
+/// 一个进程里只做一次：setup 阶段已经恢复过，前端启动时又会调一次同样的命令。
+/// 重复恢复会让同一个远端任务起两个轮询循环：请求翻倍，任务完成时也会重复落盘与通知。
+/// 重复调用直接返回首次的结果。
+///
 /// 返回实际恢复轮询的任务数。
 pub fn resume_pending_on_start(app: AppHandle, state: &AppState) -> usize {
+    if RESUME_DONE.swap(true, Ordering::SeqCst) {
+        return RESUME_COUNT.load(Ordering::SeqCst);
+    }
+    let resumed = resume_pending_inner(app, state);
+    RESUME_COUNT.store(resumed, Ordering::SeqCst);
+    resumed
+}
+
+/// 本进程是否已经做过启动恢复。
+static RESUME_DONE: AtomicBool = AtomicBool::new(false);
+/// 首次启动恢复接续的任务数（重复调用时原样返回）。
+static RESUME_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+fn resume_pending_inner(app: AppHandle, state: &AppState) -> usize {
     let path = match runs::db_path(state) {
         Ok(path) => path,
         Err(_) => return 0,

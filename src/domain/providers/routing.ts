@@ -9,6 +9,7 @@ export function legacyProtocol(adapter: string, capability: string): ProtocolId 
   if (capability === 'text.chat') return 'openai-chat';
   if (capability === 'image.generate' || capability === 'image.edit') return 'openai-images';
   if (capability === 'audio.tts') return 'openai-audio';
+  if (capability === 'video.dub') return 'ark-audio-dub';
   if (adapter === 'bytedance-video') return 'seedance-video';
   return 'minimax-video';
 }

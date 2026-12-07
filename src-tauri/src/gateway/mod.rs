@@ -1,4 +1,5 @@
 pub mod anthropic;
+pub mod ark_audio_dub;
 pub mod banana_image;
 pub mod magi_relay_video;
 pub mod magi_video;
@@ -350,6 +351,7 @@ pub fn legacy_protocol(adapter: &str, capability: &str) -> &'static str {
         ("minimax-h3", "video.generate") => "minimax-video",
         ("bytedance-video", "video.generate") => "seedance-video",
         (_, "video.upscale") => "volc-enhance-video",
+        (_, "video.dub") => "ark-audio-dub",
         (_, "video.generate") => "minimax-video",
         _ => "openai-chat",
     }
@@ -386,6 +388,7 @@ pub async fn execute(
         "magi-video" => magi_video::execute(client, runtime, request).await,
         "magi-relay-video" => magi_relay_video::execute(client, runtime, request).await,
         "volc-enhance-video" => volc_enhance_video::execute(client, runtime, request).await,
+        "ark-audio-dub" => ark_audio_dub::execute(client, runtime, request).await,
         other => Err(AppError::new(
             "CAP_UNSUPPORTED_ADAPTER",
             format!("未实现的协议 {other}"),
@@ -412,6 +415,13 @@ pub async fn poll(
         "volc-enhance-video" => volc_enhance_video::poll(client, runtime, model, task_id).await,
         "qwen-image" => qwen_image::poll(client, runtime, model, task_id).await,
         "banana-image" => banana_image::poll(client, runtime, model, task_id).await,
+        // 翻配是同步接口，没有远端任务可轮询：不能落到 MiniMax 的兜底分支上，
+        // 否则会拿一个不存在的任务去查 MiniMax 的任务列表。
+        "ark-audio-dub" => Err(AppError::new(
+            "CAP_UNSUPPORTED_ADAPTER",
+            "视频翻配是同步接口，没有可轮询的任务",
+            false,
+        )),
         _ => minimax::poll(client, runtime, model, task_id).await,
     };
     // 轮询错误同样会落进运行记录、事件与导出包，供应商在这里回显密钥也得脱敏。
@@ -432,6 +442,12 @@ pub async fn cancel(
         "volc-enhance-video" => volc_enhance_video::cancel(client, runtime, model, task_id).await,
         "qwen-image" => qwen_image::cancel(client, runtime, model, task_id).await,
         "banana-image" => banana_image::cancel(client, runtime, model, task_id).await,
+        // 同 poll：翻配没有远端任务，取消不了，也不能落到 MiniMax 的兜底分支。
+        "ark-audio-dub" => Err(AppError::new(
+            "CAP_UNSUPPORTED_ADAPTER",
+            "视频翻配是同步接口，没有可取消的任务",
+            false,
+        )),
         _ => minimax::cancel(client, runtime, model, task_id).await,
     };
     result.map_err(|error| redact_secrets(error, &[runtime.api_key.as_str()]))

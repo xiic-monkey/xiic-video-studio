@@ -8,6 +8,7 @@ export const PROTOCOL_IDS: ProtocolId[] = [
   'minimax-video', 'seedance-video',
   'magi-video', 'magi-relay-video',
   'volc-enhance-video',
+  'ark-audio-dub',
 ];
 
 const PROTOCOL_LABELS: Record<ProtocolId, string> = {
@@ -25,6 +26,7 @@ const PROTOCOL_LABELS: Record<ProtocolId, string> = {
   'magi-video': 'MAGI-2 视频（Ark 兼容）',
   'magi-relay-video': 'MAGI-2 视频（中转）',
   'volc-enhance-video': '火山画质增强',
+  'ark-audio-dub': 'Seed Audio 视频翻配',
 };
 
 /** 协议的中文标签。 */
@@ -264,6 +266,73 @@ const MAGI_PARAMS: ParamDef[] = [
     default: '9:16',
   },
   { key: 'generateAudio', label: '生成原生音频', type: 'toggle', default: true },
+];
+
+/**
+ * 视频翻配的目标语言（30 种）。
+ *
+ * 语言代码的大小写是接口认的：pt-BR / pt-PT / es-ES / es-MX 这几个带地区后缀，
+ * 写成小写会被上游拒掉，所以这里照抄官方文档的表。
+ */
+export const DUB_TARGET_LANGUAGES: Array<{ label: string; value: string }> = [
+  { label: '中文', value: 'zh' },
+  { label: '英语', value: 'en' },
+  { label: '日语', value: 'ja' },
+  { label: '韩语', value: 'ko' },
+  { label: '德语', value: 'de' },
+  { label: '法语', value: 'fr' },
+  { label: '葡萄牙语（巴西）', value: 'pt-BR' },
+  { label: '葡萄牙语（葡萄牙）', value: 'pt-PT' },
+  { label: '泰语', value: 'th' },
+  { label: '印度尼西亚语', value: 'id' },
+  { label: '越南语', value: 'vi' },
+  { label: '马来语', value: 'ms' },
+  { label: '菲律宾语', value: 'fil' },
+  { label: '意大利语', value: 'it' },
+  { label: '俄语', value: 'ru' },
+  { label: '荷兰语', value: 'nl' },
+  { label: '波兰语', value: 'pl' },
+  { label: '土耳其语', value: 'tr' },
+  { label: '瑞典语', value: 'sv' },
+  { label: '西班牙语（西班牙）', value: 'es-ES' },
+  { label: '西班牙语（墨西哥）', value: 'es-MX' },
+  { label: '阿拉伯语', value: 'ar' },
+  { label: '芬兰语', value: 'fi' },
+  { label: '丹麦语', value: 'da' },
+  { label: '挪威语', value: 'no' },
+  { label: '捷克语', value: 'cs' },
+  { label: '匈牙利语', value: 'hu' },
+  { label: '希腊语', value: 'el' },
+  { label: '罗马尼亚语', value: 'ro' },
+  { label: '印地语', value: 'hi' },
+];
+
+/** 人声增强档位：压低背景音，让人声更突出。 */
+export const DUB_ENHANCEMENT_OPTIONS: Array<{ label: string; value: string }> = [
+  { label: '关闭', value: 'off' },
+  { label: '轻度', value: 'low' },
+  { label: '中度', value: 'medium' },
+  { label: '重度', value: 'high' },
+];
+
+/**
+ * 视频翻配的参数。
+ *
+ * 翻配没有提示词：模型自己听原片、翻译、配音，这里只给「翻成哪种语言」
+ * 和「背景音压多狠」两个开关。
+ */
+const DUB_PARAMS: ParamDef[] = [
+  {
+    key: 'targetLanguage', label: '目标语言', type: 'select',
+    options: DUB_TARGET_LANGUAGES,
+    default: 'zh',
+  },
+  {
+    key: 'dialogueEnhancement', label: '人声增强', type: 'select',
+    options: DUB_ENHANCEMENT_OPTIONS,
+    default: 'off',
+    help: '压低背景音乐与环境音，让人声更突出；不额外计费',
+  },
 ];
 
 /**
@@ -774,6 +843,29 @@ export const CATALOG: CatalogModel[] = [
     ],
   },
   {
+    // Seed Audio 1.5 的视频翻配：把一条已有视频重新配音。
+    // 接口是同步的（POST 一次直接回成品），不走任务队列。
+    id: 'doubao-seed-audio-1-5-261128',
+    displayName: 'Seed Audio 1.5',
+    vendor: '火山方舟',
+    capabilities: [
+      {
+        capability: 'video.dub',
+        // 上游只接受公网可访问的视频地址（或 TOS URI），本地素材要先传上素材桶。
+        inputTransport: ['publicUrl'],
+        async: false,
+        protocols: ['ark-audio-dub'],
+      },
+    ],
+    params: [...DUB_PARAMS],
+    defaults: {
+      submitPath: '/api/v3/contents/generations',
+    },
+    suggestedProviders: [
+      { name: '火山方舟', baseUrl: 'https://ark.cn-beijing.volces.com', protocol: 'ark-audio-dub' },
+    ],
+  },
+  {
     // MAGI-2 官方版：走方舟 Ark 兼容端点，一个模型覆盖三种输入模式，
     // 首尾帧 / 全能参考靠 content 里的 role 区分。
     id: 'magi-2',
@@ -1057,6 +1149,8 @@ function genericParams(capability: string): ParamDef[] {
       return [...VIDEO_PARAMS];
     case 'video.upscale':
       return [...UPSCALE_PARAMS];
+    case 'video.dub':
+      return [...DUB_PARAMS];
     case 'audio.tts':
       return [...AUDIO_PARAMS];
     default:

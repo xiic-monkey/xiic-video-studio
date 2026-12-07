@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 /**
  * 弹窗层级基准值。
@@ -123,7 +124,15 @@ export function Dialog({ open, onClose, closeOnBackdrop = true, label, className
     .filter(Boolean)
     .join(' ');
 
-  return (
+  /**
+   * 弹窗挂到 body 上，不留在调用处的 DOM 里。
+   *
+   * 画布节点里不能就地渲染弹窗：React Flow 的节点与视口都带 transform（缩放），
+   * 而 transform 会让 position: fixed 的后代改以该元素为定位基准，
+   * 弹窗于是被困在节点盒子里并被一起缩放——节点里的「查看运行结果」会小到看不清。
+   * Portal 到 body 之后，fixed 回到视口，弹窗尺寸也不再受画布缩放影响。
+   */
+  return createPortal(
     <div
       className={`dialog-backdrop ${placement === 'left' ? 'is-left' : ''}`}
       style={{ zIndex: layer }}
@@ -143,6 +152,7 @@ export function Dialog({ open, onClose, closeOnBackdrop = true, label, className
       >
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

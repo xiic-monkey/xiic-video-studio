@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ProviderProfile } from '../types';
 import { edge, makeDoc, node, videoNode } from '../graph/testFixtures';
 import {
-  DRAFT_KEYS, DRAFT_PROFILES, S3_HOST, TEST_KEYS, TEST_PROFILES, UPSCALE_KEYS, UPSCALE_PROFILES,
+  DRAFT_KEYS, DRAFT_PROFILES, DUB_KEYS, DUB_PROFILES, S3_HOST, TEST_KEYS, TEST_PROFILES, UPSCALE_KEYS, UPSCALE_PROFILES,
   assetRef, draftRun, succeededRun, testProject,
 } from './runFixtures';
 import { inboundTextAssetIds, prepareRun, type PrepareDeps } from './prepare';
@@ -248,6 +248,26 @@ describe('prepareRun', () => {
     }));
     expect(outcome.ok).toBe(false);
     if (!outcome.ok) expect(outcome.issues.map((issue) => issue.code)).toContain('CAP_MASK_UNSUPPORTED');
+  });
+
+  it('重新生成不复用缓存资产，但保留同一个缓存键', () => {
+    const doc = makeDoc([node('i', 'image', { prompt: '海报' })], []);
+    const first = prepareRun(doc, 'i', deps());
+    if (!first.ok) throw new Error('expected ok');
+    const cacheKey = first.request.cacheKey;
+
+    const previous = succeededRun('i', 'asset_out', cacheKey);
+    const cached = prepareRun(doc, 'i', deps({ runs: [previous] }));
+    if (!cached.ok) throw new Error('expected ok');
+    expect(cached.cached).toBe(true);
+    expect(cached.request.cachedAssetId).toBe('asset_out');
+
+    const again = prepareRun(doc, 'i', deps({ runs: [previous] }), { regenerate: true });
+    if (!again.ok) throw new Error('expected ok');
+    expect(again.cached).toBe(false);
+    expect(again.request.cachedAssetId).toBeUndefined();
+    // 缓存键不变：输入没变，新结果不该被判成「结果已过期」。
+    expect(again.request.cacheKey).toBe(cacheKey);
   });
 
   it('feeds a connected system port into params instead of the prompt', () => {
@@ -696,5 +716,51 @@ describe('画质增强节点', () => {
     }));
     expect(outcome.ok).toBe(false);
     if (!outcome.ok) expect(outcome.issues.map((issue) => issue.code)).toContain('RUN_UPSTREAM_MISSING');
+  });
+});
+
+describe('视频翻配节点', () => {
+  function dubDoc(data: Record<string, unknown> = {}) {
+    return makeDoc(
+      [videoNode('v'), node('d', 'dub', { targetLanguage: 'fr', dialogueEnhancement: 'medium', ...data })],
+      [edge('e1', 'v', 'd', 'video', 'source', 'reference_video')],
+    );
+  }
+
+  it('不需要提示词，上游视频作为待翻配素材发出', () => {
+    const outcome = prepareRun(dubDoc(), 'd', deps({
+      profiles: DUB_PROFILES, hasKeys: DUB_KEYS,
+      runs: [succeededRun('v', 'asset_video')],
+      assets: { asset_video: assetRef('asset_video', 'video', 'video/mp4') },
+      assetHost: S3_HOST,
+    }));
+    if (!outcome.ok) throw new Error(outcome.issues.map((issue) => issue.message).join('；'));
+    expect(outcome.request.capability).toBe('video.dub');
+    // 目标语言与人声增强档位必须真的下发，否则上游按默认语言翻。
+    expect(outcome.request.params.targetLanguage).toBe('fr');
+    expect(outcome.request.params.dialogueEnhancement).toBe('medium');
+    expect(outcome.request.inputs).toEqual([
+      { role: 'reference_video', assetId: 'asset_video', kind: 'video', mime: 'video/mp4' },
+    ]);
+  });
+
+  it('没有配置公网素材外链时报错：该接口只收公网链接', () => {
+    const outcome = prepareRun(dubDoc(), 'd', deps({
+      profiles: DUB_PROFILES, hasKeys: DUB_KEYS,
+      runs: [succeededRun('v', 'asset_video')],
+      assets: { asset_video: assetRef('asset_video', 'video', 'video/mp4') },
+    }));
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.issues.map((issue) => issue.code)).toContain('CAP_PUBLIC_URL_REQUIRED');
+  });
+
+  it('没接视频时报错：翻配必须有素材', () => {
+    const doc = makeDoc([node('d', 'dub', { targetLanguage: 'fr' })], []);
+    const outcome = prepareRun(doc, 'd', deps({
+      profiles: DUB_PROFILES, hasKeys: DUB_KEYS,
+      assetHost: S3_HOST,
+    }));
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.issues.map((issue) => issue.code)).toContain('GRAPH_REQUIRED_INPUT');
   });
 });

@@ -5,7 +5,7 @@ describe('node definitions', () => {
   it('registers the primitive nodes plus the business ones', () => {
     expect(listNodeDefinitions().map((def) => def.type).sort())
       .toEqual([
-        'audio', 'audio_source', 'chapter_script', 'character', 'character_profile', 'continuity', 'coverage', 'expression', 'group', 'image',
+        'audio', 'audio_source', 'chapter_script', 'character', 'character_profile', 'continuity', 'coverage', 'dub', 'expression', 'group', 'image',
         'image_source', 'inpaint', 'location_profile', 'location_variant', 'note', 'redraw', 'script', 'shot_breakdown', 'shot_prompt',
         'storyboard', 'text', 'text_source', 'turnaround', 'upscale', 'variant', 'video', 'video_source',
       ]);
@@ -196,5 +196,22 @@ describe('画质增强节点', () => {
     const node = createNode('upscale', { x: 0, y: 0 });
     expect(node.data.resolution).toBe('1080p');
     expect(node.data.fps).toBeUndefined();
+  });
+});
+
+describe('视频翻配节点', () => {
+  it('视频进、视频出，跑的是翻配能力', () => {
+    const def = getNodeDefinition('dub')!;
+    expect(def.inputs.map((port) => [port.key, port.dataType, port.required])).toEqual([
+      ['source', 'video', true],
+    ]);
+    expect(def.outputs.map((port) => [port.key, port.dataType])).toEqual([['video', 'video']]);
+    expect(def.actions).toEqual([{ key: 'dub', label: '翻配音轨', capability: 'video.dub' }]);
+  });
+
+  it('默认翻成中文、关人声增强', () => {
+    const node = createNode('dub', { x: 0, y: 0 });
+    expect(node.data.targetLanguage).toBe('zh');
+    expect(node.data.dialogueEnhancement).toBe('off');
   });
 });

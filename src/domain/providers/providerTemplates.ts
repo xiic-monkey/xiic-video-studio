@@ -196,7 +196,7 @@ export const PROVIDER_TEMPLATES: ProviderTemplate[] = [
     authType: 'bearer',
     family: 'seedance',
     category: 'official',
-    note: '豆包 Seedream 图片、Seedance 视频、方舟大模型。',
+    note: '豆包 Seedream 图片、Seedance 视频、Seed Audio 视频翻配、方舟大模型。',
     models: [
       { id: 'doubao-seed-1-6', protocol: 'openai-chat', capability: CHAT, displayName: '豆包 Seed 1.6' },
     ],

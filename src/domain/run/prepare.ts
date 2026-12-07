@@ -66,6 +66,16 @@ export type PrepareOutcome =
   | { ok: true; request: RunRequestDraft; cost?: CostEstimate; cached: boolean; label: RunLabel; warnings: Issue[] }
   | { ok: false; issues: Issue[] };
 
+export interface PrepareOptions {
+  /**
+   * 重新生成：跳过缓存复用，强制真实调用模型。
+   *
+   * 缓存键保持不变：新结果的输入跟旧结果一样，
+   * 所以它不该被判成「结果已过期」，下游也仍按同一份输入算缓存。
+   */
+  regenerate?: boolean;
+}
+
 interface Inbound {
   edge: BoardEdge;
   /** 产物资产 id。内联文本源可能没有资产。 */
@@ -148,7 +158,7 @@ function referenceOverflow(
   return undefined;
 }
 
-export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps): PrepareOutcome {
+export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps, options: PrepareOptions = {}): PrepareOutcome {
   const node = doc.nodes[nodeId];
   if (!node) return { ok: false, issues: [error('GRAPH_UNKNOWN_NODE', '节点不存在，无法运行')] };
 
@@ -248,7 +258,7 @@ export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps): Pr
     template = template0.trim() ? `${template0}\n\n${suffix}` : suffix;
   }
 
-  const instruction = instructionFor(node);
+  const instruction = instructionFor(node, doc);
   const finalTemplate = instruction ? `${template}\n\n${instruction}` : template;
 
   const snapshot = compilePrompt(finalTemplate, {
@@ -262,8 +272,9 @@ export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps): Pr
     issues.push(error('PROMPT_MISSING_VARIABLE', `提示词变量没有来源：${snapshot.missingVariables.join('、')}`));
   }
   const finalText = snapshot.text.trim();
-  // 画质增强没有提示词：它处理一条已经存在的视频，只改清晰度。
-  const needsPrompt = capability !== 'video.upscale';
+  // 画质增强与视频翻配没有提示词：它们处理一条已经存在的视频，
+  // 前者只改清晰度，后者只改音轨。
+  const needsPrompt = capability !== 'video.upscale' && capability !== 'video.dub';
   if (needsPrompt && !finalText) issues.push(error('PARAM_PROMPT_EMPTY', '提示词为空，请填写或连接上游文本节点'));
   const chars = [...finalText].length;
   if (limit?.maxPromptChars && chars > limit.maxPromptChars) {
@@ -273,7 +284,7 @@ export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps): Pr
   const params = nodeParams(node, capability, {
     id: resolved.modelId,
     capability: resolved.capability,
-  }, { runs: deps.runs });
+  }, { runs: deps.runs, doc });
   // 节点里写的系统提示在前，上游带来的系统提示在后（不再整段覆盖本地的）。
   const localSystem = String(params.system ?? '').trim();
   const upstreamSystem = String(variables.system ?? '').trim();
@@ -383,9 +394,13 @@ export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps): Pr
     styleGuide: deps.project?.styleGuide,
   });
   const cacheKey = computeCacheKey(doc, nodeId, cacheCtx);
-  const reusable = deps.runs
-    .filter((run) => run.nodeId === nodeId && run.status === 'succeeded' && run.cacheKey === cacheKey && selectedAssetOf(run))
-    .sort((left, right) => right.startedAt.localeCompare(left.startedAt))[0];
+  // 「重新生成」强制 cache miss：即使同样的输入已经有可用结果，这次也要真跑一次。
+  // 缓存键保持不变：新结果的输入跟旧结果一样，所以它不该被判成「结果已过期」。
+  const reusable = options.regenerate
+    ? undefined
+    : deps.runs
+      .filter((run) => run.nodeId === nodeId && run.status === 'succeeded' && run.cacheKey === cacheKey && selectedAssetOf(run))
+      .sort((left, right) => right.startedAt.localeCompare(left.startedAt))[0];
   const cachedAssetId = selectedAssetOf(reusable);
 
   const request: RunRequestDraft = {

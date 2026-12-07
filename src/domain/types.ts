@@ -188,6 +188,7 @@ export interface PriceRule {
  * 音频：openai-audio / minimax-tts / mimo-tts
  * 视频：minimax-video / seedance-video / magi-video / magi-relay-video
  * 画质增强：volc-enhance-video
+ * 视频翻配：ark-audio-dub
  */
 export type ProtocolId =
   | 'openai-chat'
@@ -203,7 +204,8 @@ export type ProtocolId =
   | 'seedance-video'
   | 'magi-video'
   | 'magi-relay-video'
-  | 'volc-enhance-video';
+  | 'volc-enhance-video'
+  | 'ark-audio-dub';
 
 export type ModelCapabilityId =
   | 'text.chat'
@@ -211,7 +213,8 @@ export type ModelCapabilityId =
   | 'image.edit'
   | 'video.generate'
   | 'video.upscale'
-  | 'audio.tts';
+  | 'audio.tts'
+  | 'video.dub';
 
 export type ParamFieldType = 'text' | 'textarea' | 'number' | 'select' | 'toggle';
 

@@ -149,3 +149,19 @@ describe('接入状态', () => {
     expect([...connectedModelIds([connected, pending])]).toEqual(['m1']);
   });
 });
+
+describe('火山方舟接入', () => {
+  it('接入即挂上 Seed Audio 翻配模型：协议与公网素材口径都跟着目录走', () => {
+    const template = providerTemplates().find((item) => item.id === 'volcengine-ark')!;
+    expect(template).toBeTruthy();
+    const created = profileFromTemplate(template, []);
+    const binding = created.models.find((model) => model.id === 'doubao-seed-audio-1-5-261128');
+    expect(binding).toBeTruthy();
+    expect(binding?.protocols?.['video.dub']).toBe('ark-audio-dub');
+    const capability = binding?.capabilities.find((item) => item.capability === 'video.dub');
+    // 上游只收公网地址：本地素材要先传素材桶。
+    expect(capability?.inputTransport).toEqual(['publicUrl']);
+    // 同步接口：不建异步任务行。
+    expect(capability?.async).toBe(false);
+  });
+});

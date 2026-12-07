@@ -57,7 +57,7 @@ export function NodeCard({ data, selected }: NodeProps<Node<StudioNodeData>>) {
         <b>{def.title}</b>
         {node.ui?.pinned && <span className="flow-node-lock">锁定</span>}
         {data.stale && <span className="flow-node-stale">结果已过期</span>}
-        <span className={`flow-status tone-${badge.tone}`}>{badge.label}</span>
+        <span className={`flow-status tone-${badge.tone}`} title={run?.error?.message}>{badge.label}</span>
         {!!def.actions.length && (
           <button
             type="button"

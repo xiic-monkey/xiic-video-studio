@@ -5,6 +5,20 @@ export interface FieldChangeOptions {
   history: boolean;
 }
 
+/**
+ * 下拉框当前该显示哪个值。
+ *
+ * 老节点上没有这个字段（字段是后加的）时值是空的，
+ * 直接绑空串会让下拉框什么都不选中：看着像坏了，实际后端读的是默认值。
+ * 落到第一个选项上，界面上显示的就是真正生效的那个值。
+ */
+export function selectValue(field: FieldDef, value: unknown): string {
+  const raw = String(value ?? '');
+  const options = field.options ?? [];
+  if (options.some((option) => option.value === raw)) return raw;
+  return options[0]?.value ?? raw;
+}
+
 interface FieldEditorProps {
   field: FieldDef;
   value: unknown;
@@ -60,7 +74,7 @@ export function FieldEditor({ field, value, onChange }: FieldEditorProps) {
       {field.type === 'select' && (
         <select
           className="nodrag"
-          value={String(value ?? '')}
+          value={selectValue(field, value)}
           onChange={(event) => onChange(field, event.target.value, { history: true })}
         >
           {(field.options ?? []).map((option) => (

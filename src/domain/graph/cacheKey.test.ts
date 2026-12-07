@@ -104,6 +104,34 @@ describe('computeCacheKey', () => {
     };
     expect(computeCacheKey(decorated, 'a', ctx)).toBe(before);
   });
+
+  /**
+   * 换装稿的画幅跟着上游三视图走，所以上游改版式时换装节点必须失效重跑。
+   *
+   * 少了这条，上游从横版换成竖版后，换装节点会拿旧缓存交差：
+   * 画幅已经对不上了，界面上却显示「结果新鲜」。
+   */
+  it('changes the outfit variant key when the upstream sheet layout changes', () => {
+    const doc = makeDoc(
+      [node('c', 'character', { layout: 'landscape' }), node('v', 'variant')],
+      [edge('e1', 'c', 'v', 'image', 'references', 'reference_image')],
+    );
+    const variantCtx: CacheContext = {
+      runs: [run({ nodeId: 'c', selectedAssetId: 'asset_sheet', outputAssetIds: ['asset_sheet'] })],
+      runtime: { v: { providerId: 'p', model: 'm', params: { size: '1536x1024' } } },
+      promptHashes: {},
+    };
+    const before = computeCacheKey(doc, 'v', variantCtx);
+    const switched: BoardDoc = {
+      ...doc,
+      nodes: { ...doc.nodes, c: { ...doc.nodes.c, data: { ...doc.nodes.c.data, layout: 'portrait' } } },
+    };
+    const afterCtx: CacheContext = {
+      ...variantCtx,
+      runtime: { v: { providerId: 'p', model: 'm', params: { size: '1024x1536' } } },
+    };
+    expect(computeCacheKey(switched, 'v', afterCtx)).not.toBe(before);
+  });
 });
 
 describe('latestSucceededRun', () => {

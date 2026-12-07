@@ -13,6 +13,8 @@ import { useBoardStore } from '../stores/boardStore';
 import { useStudioStore } from '../stores/studioStore';
 import { AssetPickerDialog } from '../ui/AssetPickerDialog';
 import { sourceNodeKindFor } from '../domain/nodes/definitions';
+import { layoutOf, resolveSheetSpec } from '../domain/nodes/sheet';
+import { DUB_ENHANCEMENT_OPTIONS, DUB_TARGET_LANGUAGES } from '../domain/providers/catalog';
 import { modeLabel, outputAssetId, statusOf, summarizeNode } from './summary';
 import { useAssetUrl } from './useAssetUrl';
 
@@ -94,6 +96,29 @@ export function UpscaleBody({ node, run }: BodyProps) {
         `目标 ${String(node.data.resolution ?? '')}`,
         node.data.fps ? `${Number(node.data.fps)}fps` : undefined,
         String(node.data.note ?? ''),
+      ]} />
+    </div>
+  );
+}
+
+/**
+ * 视频翻配节点：视频进视频出。
+ *
+ * 卡片上最该看见的是「翻成哪种语言」和「背景音压到哪一档」，
+ * 所以不放提示词那套摘要，直接摆这两项。
+ */
+export function DubBody({ node, run }: BodyProps) {
+  const url = useAssetUrl(outputAssetId(run));
+  const language = DUB_TARGET_LANGUAGES.find((option) => option.value === String(node.data.targetLanguage ?? ''));
+  const enhancement = DUB_ENHANCEMENT_OPTIONS.find((option) => option.value === String(node.data.dialogueEnhancement ?? ''));
+  return (
+    <div className="flow-body">
+      {url
+        ? <video className="flow-media" src={url} muted playsInline preload="metadata" />
+        : <div className="flow-media flow-media-empty"><span>待翻配</span></div>}
+      <Meta items={[
+        language?.label ?? String(node.data.targetLanguage ?? ''),
+        enhancement?.label ?? String(node.data.dialogueEnhancement ?? ''),
       ]} />
     </div>
   );
@@ -575,8 +600,13 @@ export function ExpressionBody({ node, run }: BodyProps) {
   );
 }
 
-/** 造型变体：产物缩略图 + 变体类型与变体要求。 */
+/** 造型变体：产物缩略图 + 变体类型、版式与变体要求。 */
 export function VariantBody({ node, run }: BodyProps) {
+  // 变体默认跟着上游三视图的画幅：卡片上要能看出这张稿是横版还是竖版，
+  // 否则两张产物摆在一起看不出是不是同一套版式。
+  const board = useBoardStore((state) => state.board);
+  const spec = board ? resolveSheetSpec(board, node) : undefined;
+  const layout = spec?.layout ?? layoutOf(node.data.layout);
   return (
     <ArtifactBody
       node={node}
@@ -584,6 +614,7 @@ export function VariantBody({ node, run }: BodyProps) {
       emptyText="暂无变体图"
       meta={[
         VARIANT_LABEL[String(node.data.variant ?? '')],
+        LAYOUT_LABEL[layout],
         brief(node.data.note),
       ]}
     />
@@ -762,6 +793,7 @@ export const BODIES: Record<string, NodeBody> = {
   image: ImageBody,
   video: VideoBody,
   upscale: UpscaleBody,
+  dub: DubBody,
   audio: AudioBody,
   script: ScriptBody,
   chapter_script: ChapterScriptBody,

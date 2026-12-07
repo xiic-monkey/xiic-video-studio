@@ -94,6 +94,17 @@ describe('环境变体节点卡片', () => {
   });
 });
 
+describe('造型变体节点卡片', () => {
+  it('显示变体类型与版式', () => {
+    renderCard({ variant: 'outfit', note: '婚纱', layout: 'landscape' }, 'variant');
+    expect(screen.getByText('造型变体')).toBeTruthy();
+    expect(screen.getByText('服装')).toBeTruthy();
+    // 版式要和三视图一样标出来：两张稿子摆在一起能看出是不是同一套版式。
+    expect(screen.getByText('横版')).toBeTruthy();
+    expect(screen.getByText('婚纱')).toBeTruthy();
+  });
+});
+
 describe('角色拆解节点卡片的写入按钮', () => {
   it('有档案时给出「写入主体库」按钮', () => {
     renderCard({ characterName: '苏晚', profile: '角色：苏晚\n身份：暗房管理员' });
@@ -151,5 +162,19 @@ describe('镜头提示词节点卡片', () => {
   it('还没组装时给出提示，而不是空白卡片', () => {
     renderCard({ shotIndex: 1 }, 'shot_prompt');
     expect(screen.getByText(/还没有组装结果/)).toBeTruthy();
+  });
+});
+
+describe('视频翻配节点卡片', () => {
+  it('显示目标语言与人声增强档位', () => {
+    renderCard({ targetLanguage: 'fr', dialogueEnhancement: 'medium' }, 'dub');
+    expect(screen.getByText('视频翻配')).toBeTruthy();
+    expect(screen.getByText('法语')).toBeTruthy();
+    expect(screen.getByText('中度')).toBeTruthy();
+  });
+
+  it('还没翻配时给出提示，而不是空白卡片', () => {
+    renderCard({}, 'dub');
+    expect(screen.getByText('待翻配')).toBeTruthy();
   });
 });

@@ -19,17 +19,29 @@ export interface PendingRun {
   cost?: CostEstimate;
   warnings: Issue[];
   inputCount: number;
+  /** 重新生成：强制 cache miss，这次会真实调用模型。 */
+  regenerate?: boolean;
 }
 
 interface RunControllerState {
   busy: Record<string, boolean>;
   pending?: PendingRun;
-  requestRun(nodeId: string, association?: { entityId: string; action: string }): Promise<void>;
+  requestRun(nodeId: string, association?: { entityId: string; action: string }, options?: RunRequestOptions): Promise<void>;
   /** 批量运行：按顺序请求运行多个节点。 */
   requestRunBatch(nodeIds: string[]): Promise<void>;
   confirmRun(): Promise<void>;
   dismissRun(): void;
   cancelRun(nodeId: string): Promise<void>;
+}
+
+export interface RunRequestOptions {
+  /**
+   * 重新生成：跳过缓存复用，强制真跑一次。
+   *
+   * 「运行」命中缓存时不会扣费、也不会出新图；想用同一份提示词再出一版，
+   * 必须显式走这条路径。它照样要过费用确认。
+   */
+  regenerate?: boolean;
 }
 
 /**
@@ -111,7 +123,7 @@ function messageOf(error: unknown): string {
 export const useRunController = create<RunControllerState>((set, get) => ({
   busy: {},
 
-  async requestRun(nodeId, association) {
+  async requestRun(nodeId, association, options) {
     // 确认框打开期间不再接受新的运行请求：背景里的「运行」按钮此时是失效的，
     // 避免 Enter 之类的按键重复发起运行、替换掉正在等待确认的那一次。
     if (get().pending) return;
@@ -130,7 +142,8 @@ export const useRunController = create<RunControllerState>((set, get) => ({
       if (!doc) return;
       const deps = snapshotDeps(doc);
       const texts = await readTexts(inboundTextAssetIds(doc, nodeId, deps.runs, deps.assets));
-      const outcome = prepareRun(doc, nodeId, { ...deps, texts });
+      const regenerate = Boolean(options?.regenerate);
+      const outcome = prepareRun(doc, nodeId, { ...deps, texts }, { regenerate });
       if (!outcome.ok) {
         notify(outcome.issues.map((issue) => issue.message).join('；'));
         return;
@@ -148,7 +161,8 @@ export const useRunController = create<RunControllerState>((set, get) => ({
       // 生产动作（镜头重拍等）带自己的 cacheKey 后缀，后端不可能命中缓存，
       // 也不会复用已选候选：这里必须走确认流程，不能拿「缓存命中」的名义
       // 静默发起一次真实付费运行。
-      if (outcome.cached && !association) {
+      // 「重新生成」同理：它明确要求强制 cache miss，必须走确认流程。
+      if (outcome.cached && !association && !regenerate) {
         const run = await startPaidRun(preview, request);
         // 只回写这条运行记录：load() 会清空素材表（assets），不能在这里调用。
         useRunStore.getState().upsertRun(run);
@@ -165,6 +179,7 @@ export const useRunController = create<RunControllerState>((set, get) => ({
           cost: outcome.cost,
           warnings: outcome.warnings,
           inputCount: request.inputs.length,
+          regenerate,
         },
       });
     } catch (error) {

@@ -54,6 +54,13 @@ export const CUSTOM_CAPABILITIES: CustomCapabilityOption[] = [
     inputTransport: ['dataUrl'],
     async: false,
   },
+  {
+    capability: 'video.dub',
+    label: '视频翻配',
+    protocols: ['ark-audio-dub'],
+    inputTransport: ['publicUrl'],
+    async: false,
+  },
 ];
 
 export function customCapabilityOption(capability: string): CustomCapabilityOption | undefined {
@@ -153,6 +160,10 @@ export function guessProtocolFor(capability: string, family: ProviderFamily): Pr
       if (family === 'minimax') return 'minimax-tts';
       if (family === 'mimo') return 'mimo-tts';
       return 'openai-audio';
+    case 'video.dub':
+      // 翻配目前只有火山方舟这一套协议。
+      if (family === 'seedance') return 'ark-audio-dub';
+      return undefined;
     default:
       return undefined;
   }

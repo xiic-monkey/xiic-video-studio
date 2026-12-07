@@ -117,6 +117,21 @@ export interface UpscaleNodeData {
   model?: string;
 }
 
+/**
+ * 视频翻配节点：视频进、视频出。
+ *
+ * 翻配没有提示词：模型自己听原片、翻译、配音。
+ * 这里的字段只是「翻成哪种语言、背景音压多狠」两个开关。
+ */
+export interface DubNodeData {
+  /** 目标语言代码（zh / en / ja…，与目录里的语言表一致）。 */
+  targetLanguage: string;
+  /** 人声增强档位：off / low / medium / high。 */
+  dialogueEnhancement: string;
+  providerId?: string;
+  model?: string;
+}
+
 export interface AudioNodeData {
   text: string;
   voice: string;

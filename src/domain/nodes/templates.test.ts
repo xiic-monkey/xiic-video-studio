@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { makeDoc, node } from '../graph/testFixtures';
-import { characterProfileInstruction, chapterScriptInstruction, characterSheetInstruction, inpaintInstruction, instructionFor, locationProfileInstruction, locationVariantInstruction, shotBreakdownInstruction, shotPromptInstruction, storyboardGridInstruction } from './templates';
+import { makeDoc, edge, node } from '../graph/testFixtures';
+import { characterProfileInstruction, chapterScriptInstruction, characterSheetInstruction, inpaintInstruction, instructionFor, locationProfileInstruction, locationVariantInstruction, shotBreakdownInstruction, shotPromptInstruction, storyboardGridInstruction, variantSheetInstruction } from './templates';
 import { createNode } from './definitions';
 
 describe('业务节点提示词模板', () => {
@@ -14,6 +14,29 @@ describe('业务节点提示词模板', () => {
     expect(portraitText).toContain('2×2');
     expect(landscapeText).toContain('只露出一只眼睛');
     expect(landscapeText).toContain('不要文字');
+  });
+
+  it('造型变体：沿用三视图的版式，只换服装', () => {
+    const variant = createNode('variant', { x: 0, y: 0 }, { note: '婚纱' });
+    const text = variantSheetInstruction(variant, { layout: 'landscape', background: 'white' });
+    // 版式与三视图同一段描述：换装稿必须和设定稿长得一样，只换衣服。
+    expect(text).toContain('面部特写');
+    expect(text).toContain('背面全身');
+    expect(text).toContain('版式必须与参考设定图完全一致');
+    expect(text).toContain('婚纱');
+    const portrait = variantSheetInstruction(variant, { layout: 'portrait', background: 'gray' });
+    expect(portrait).toContain('2×2');
+    expect(portrait).toContain('浅灰色无影背景');
+  });
+
+  it('造型变体连着三视图时，规范按母版的画幅来写', () => {
+    const doc = makeDoc(
+      [node('c', 'character', { layout: 'landscape' }), node('v', 'variant')],
+      [edge('e1', 'c', 'v', 'image', 'references', 'reference_image')],
+    );
+    const text = instructionFor(doc.nodes.v, doc)!;
+    expect(text).toContain('面部特写');
+    expect(text).not.toContain('2×2');
   });
 
   it('分镜九宫格按宫格数描述画格数量', () => {

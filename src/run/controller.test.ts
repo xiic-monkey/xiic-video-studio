@@ -195,6 +195,50 @@ describe('run controller', () => {
     expect(startCalls()).toHaveLength(0);
   });
 
+  it('重新生成强制 cache miss：即使有缓存也要走确认流程并真实发起付费运行', async () => {
+    loadBoard(makeDoc([node('i', 'image', { prompt: '海报' })], []));
+
+    await useRunController.getState().requestRun('i');
+    const cacheKey = useRunController.getState().pending!.request.cacheKey;
+    useRunController.getState().dismissRun();
+
+    const previous = succeededRun('i', 'asset_out', cacheKey);
+    dbRuns = [previous];
+    useRunStore.setState({
+      runs: { [previous.id]: previous },
+      latestByNode: { i: previous.id },
+      assets: { asset_out: assetRef('asset_out', 'image', 'image/png') },
+    });
+
+    await useRunController.getState().requestRun('i', undefined, { regenerate: true });
+
+    const pending = useRunController.getState().pending;
+    expect(pending).toBeDefined();
+    expect(pending!.regenerate).toBe(true);
+    // 缓存键不变：新结果的输入跟旧结果一样，不该被判成「结果已过期」。
+    expect(pending!.request.cacheKey).toBe(cacheKey);
+    expect(pending!.request.cachedAssetId).toBeUndefined();
+    expect(useBoardStore.getState().notice).toBeUndefined();
+    // 花钱前必须先过确认框。
+    expect(startCalls()).toHaveLength(0);
+
+    await useRunController.getState().confirmRun();
+
+    const [call] = startCalls();
+    expect(call[1].request.cachedAssetId).toBeUndefined();
+    expect(call[1].request.cacheKey).toBe(cacheKey);
+  });
+
+  it('重新生成在没有历史结果时也走确认流程，不静默发起运行', async () => {
+    loadBoard(makeDoc([node('i', 'image', { prompt: '海报' })], []));
+
+    await useRunController.getState().requestRun('i', undefined, { regenerate: true });
+
+    expect(useRunController.getState().pending).toBeDefined();
+    expect(useRunController.getState().pending!.request.cachedAssetId).toBeUndefined();
+    expect(startCalls()).toHaveLength(0);
+  });
+
   it('cancels the active run and refuses to cancel a finished one', async () => {
     const active = { ...succeededRun('i', 'asset_out'), id: 'run_active', status: 'running' as const };
     useRunStore.setState({ runs: { run_active: active }, latestByNode: { i: 'run_active' } });

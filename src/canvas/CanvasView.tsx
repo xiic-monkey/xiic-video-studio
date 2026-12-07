@@ -29,9 +29,9 @@ import * as clipboard from './clipboard';
  * 二十来种节点平铺在一条工具栏上，1080px 窗口下必然拥挤。
  * 按「生成 / 成片 / 角色 / 镜头 / 素材 / 辅助」分组后，工具栏只剩六个入口。
  */
-const NODE_GROUPS = [
+export const NODE_GROUPS = [
   { id: 'generate', label: '生成', types: ['text', 'image', 'video', 'audio', 'script', 'chapter_script'] },
-  { id: 'finish', label: '成片', types: ['upscale'] },
+  { id: 'finish', label: '成片', types: ['upscale', 'dub'] },
   { id: 'character', label: '角色', types: ['character', 'character_profile', 'expression', 'variant', 'turnaround'] },
   { id: 'scene', label: '场景', types: ['location_profile', 'location_variant', 'coverage'] },
   { id: 'shot', label: '镜头', types: ['shot_breakdown', 'shot_prompt', 'storyboard', 'continuity', 'redraw', 'inpaint'] },

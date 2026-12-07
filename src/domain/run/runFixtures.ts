@@ -158,6 +158,35 @@ export const UPSCALE_PROFILES: ProviderProfile[] = [
 
 export const UPSCALE_KEYS: Record<string, boolean> = { 'volc-mediakit': true };
 
+/** 视频翻配供应商：火山方舟 Seed Audio 1.5。 */
+export const DUB_PROFILES: ProviderProfile[] = [
+  {
+    id: 'volcengine-ark',
+    name: '火山方舟',
+    adapter: 'custom',
+    baseUrl: 'https://ark.cn-beijing.volces.com',
+    auth: { type: 'bearer', keyRef: 'provider/volcengine-ark' },
+    enabled: true,
+    schemaVersion: 1,
+    models: [
+      {
+        id: 'doubao-seed-audio-1-5-261128',
+        displayName: 'Seed Audio 1.5',
+        capabilities: [
+          {
+            capability: 'video.dub',
+            inputTransport: ['publicUrl'],
+            async: false,
+          },
+        ],
+        protocols: { 'video.dub': 'ark-audio-dub' },
+      },
+    ],
+  },
+];
+
+export const DUB_KEYS: Record<string, boolean> = { 'volcengine-ark': true };
+
 export const S3_HOST = { strategy: 's3', publicBaseUrl: 'https://cdn.example' };
 
 export const testProject: StudioProject = {

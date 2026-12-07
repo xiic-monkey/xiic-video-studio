@@ -1,10 +1,11 @@
-import type { BoardNode } from '../types';
+import type { BoardDoc, BoardNode } from '../types';
 import { CHAPTER_SCRIPT_JSON } from './chapterScript';
 import { CHARACTER_PROFILE_JSON } from './characterProfile';
 import { LOCATION_PROFILE_JSON } from './locationProfile';
 import { LOCATION_VARIANT_JSON } from './locationVariant';
 import { SHOT_BREAKDOWN_JSON } from './shotBreakdown';
 import { SHOT_PROMPT_JSON } from './shotPrompt';
+import { layoutOf, resolveSheetSpec, type SheetLayout, type SheetSpec } from './sheet';
 
 /**
  * 业务化节点的提示词模板。
@@ -13,28 +14,40 @@ import { SHOT_PROMPT_JSON } from './shotPrompt';
  * 内部仍然调用 image.generate / image.edit / text.chat。
  */
 
-function layoutInstruction(node: BoardNode): string {
-  const layout = String((node.data as { layout?: string }).layout ?? 'landscape');
+/**
+ * 设定图的版式描述。
+ *
+ * 三视图和造型变体共用这一段：换装稿必须和三视图同版式，
+ * 否则模型会自己重新构图，同一个角色在不同稿子里长相都不一样。
+ */
+function layoutInstruction(layout: SheetLayout): string {
   if (layout === 'portrait') {
     return [
-      '角色设定图，竖版 2×2 四视图：左上正面全身、右上左侧四分之三侧身、左下右侧四分之三侧身、右下背面全身，',
+      '竖版 2×2 四视图：左上正面全身、右上左侧四分之三侧身、左下右侧四分之三侧身、右下背面全身，',
       '四格等高对齐、同一个人、同一套服装与发型。',
     ].join('');
   }
   return [
-    '角色设定图，横版：左侧 1/3 放大幅面部特写，右侧依次排列正面全身、侧面四分之三（只露出一只眼睛）、背面全身，',
+    '横版：左侧 1/3 放大幅面部特写，右侧依次排列正面全身、侧面四分之三（只露出一只眼睛）、背面全身，',
     '三个全身等高对齐、同一个人、同一套服装与发型。',
   ].join('');
 }
 
+/** 设定图背景描述。 */
+function backgroundInstruction(background: SheetSpec['background']): string {
+  return background === 'gray'
+    ? '浅灰色无影背景'
+    : '纯白色无缝背景';
+}
+
 /** 角色三视图的版式与一致性约束。 */
-export function characterSheetInstruction(node: BoardNode): string {
-  const background = String((node.data as { background?: string }).background ?? 'white');
-  const backgroundText = background === 'gray' ? '浅灰色无影背景' : '纯白色无缝背景';
+export function characterSheetInstruction(node: BoardNode, spec?: SheetSpec): string {
+  const layout = spec?.layout ?? layoutOf(node.data.layout);
+  const background = spec?.background ?? (node.data.background === 'gray' ? 'gray' : 'white');
   return [
     '（角色设定图规范）',
-    layoutInstruction(node),
-    `${backgroundText}，柔和均匀的棚拍布光，无投影干扰；`,
+    '角色设定图，' + layoutInstruction(layout),
+    `${backgroundInstruction(background)}，柔和均匀的棚拍布光，无投影干扰；`,
     '正面双眼对称，侧面只露一只眼睛，背面不画脸；全身像不裁头不裁脚；',
     '不要文字、标签、箭头、水印、边框、道具与场景。',
   ].join('');
@@ -69,8 +82,14 @@ export function expressionSheetInstruction(node: BoardNode): string {
   ].join('');
 }
 
-/** 造型变体：只改一项，身份不变。 */
-export function variantSheetInstruction(node: BoardNode): string {
+/**
+ * 造型变体：只改一项，身份不变。
+ *
+ * 业内通行做法（Banana Designer 的网格穿搭流程、Midjourney 的 --cref 换装、
+ * 各类角色设定表的 outfit sheet）都是同一条：**版式照抄母版设定图，只换服装**。
+ * 所以这里复用与三视图同一段版式描述，并明确要求「与参考图版式一致」。
+ */
+export function variantSheetInstruction(node: BoardNode, spec?: SheetSpec): string {
   const kind = String((node.data as { variant?: string }).variant ?? 'outfit');
   const note = String((node.data as { note?: string }).note ?? '').trim();
   const labels: Record<string, string> = {
@@ -80,11 +99,17 @@ export function variantSheetInstruction(node: BoardNode): string {
     makeup: '妆造变体',
   };
   const label = labels[kind] ?? '造型变体';
+  const layout = spec?.layout ?? layoutOf(node.data.layout);
+  const background = spec?.background ?? (node.data.background === 'gray' ? 'gray' : 'white');
   return [
     `（${label}规范）`,
-    '同一角色的设定图变体：脸型、五官、发型特征保持可辨认地一致，只改变造型部分；',
+    '这是角色设定图的换装版本：版式必须与参考设定图完全一致——同样的画幅、同样的分格数量、',
+    '同样的每格内容与摆放位置、同样的背景与光线；',
+    layoutInstruction(layout),
+    '脸型、五官、发型特征保持可辨认地一致，只改变造型部分；',
     note ? `变体要求：${note}；` : '',
-    '纯白背景，柔和棚拍光，正面全身加面部特写；不要文字、标签与水印。',
+    `${backgroundInstruction(background)}，柔和均匀的棚拍布光，无投影干扰；`,
+    '全身像不裁头不裁脚；不要文字、标签、箭头、水印、边框、道具与场景。',
   ].join('');
 }
 
@@ -341,8 +366,14 @@ export function shotPromptInstruction(node: BoardNode): string {
   ].join('\n');
 }
 
-/** 业务节点 → 追加到提示词里的规范文本。 */
-export function instructionFor(node: BoardNode): string | undefined {
+/**
+ * 业务节点 → 追加到提示词里的规范文本。
+ *
+ * 给了 doc 就能解析出版式：换装节点要跟着上游三视图的画幅走，
+ * 画布上下文缺了时退回到节点自己的设置。
+ */
+export function instructionFor(node: BoardNode, doc?: BoardDoc): string | undefined {
+  const spec = doc ? resolveSheetSpec(doc, node) : undefined;
   switch (node.type) {
     case 'script': return scriptInstruction(node);
     case 'chapter_script': return chapterScriptInstruction(node);
@@ -351,10 +382,10 @@ export function instructionFor(node: BoardNode): string | undefined {
     case 'location_variant': return locationVariantInstruction(node);
     case 'shot_breakdown': return shotBreakdownInstruction(node);
     case 'shot_prompt': return shotPromptInstruction(node);
-    case 'character': return characterSheetInstruction(node);
+    case 'character': return characterSheetInstruction(node, spec);
     case 'storyboard': return storyboardGridInstruction(node);
     case 'expression': return expressionSheetInstruction(node);
-    case 'variant': return variantSheetInstruction(node);
+    case 'variant': return variantSheetInstruction(node, spec);
     case 'turnaround': return turnaroundInstruction(node);
     case 'coverage': return coverageInstruction(node);
     case 'continuity': return continuityInstruction(node);

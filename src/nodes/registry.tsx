@@ -15,6 +15,7 @@ export const nodeTypes: NodeTypes = {
   image: MemoNodeCard,
   video: MemoNodeCard,
   upscale: MemoNodeCard,
+  dub: MemoNodeCard,
   audio: MemoNodeCard,
   script: MemoNodeCard,
   chapter_script: MemoNodeCard,

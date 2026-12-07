@@ -30,6 +30,7 @@ const PROTOCOL_CAPABILITIES: Record<ProtocolId, string[]> = {
   'magi-video': ['video.generate'],
   'magi-relay-video': ['video.generate'],
   'volc-enhance-video': ['video.upscale'],
+  'ark-audio-dub': ['video.dub'],
 };
 
 /** 协议对应的主能力：目录外的模型只有协议时，用它推断能力。 */
@@ -240,13 +241,15 @@ export function connectedModelIds(profiles: ProviderProfile[]): Set<string> {
 /** 目录外的模型：按模板给的能力与协议生成一条绑定。 */
 function customBinding(item: ProviderTemplateModel, vendor: string): ModelConfig {
   const capability = item.capability ?? primaryCapabilityOf(item.protocol);
+  // 视频类能力都只收公网素材地址（翻配与视频生成一样），其余走 dataUrl。
+  const publicInput = capability === 'video.generate' || capability === 'video.dub';
   return {
     id: item.id,
     displayName: item.displayName ?? item.id,
     vendor,
     capabilities: [{
       capability,
-      inputTransport: capability === 'video.generate' ? ['publicUrl'] : ['dataUrl'],
+      inputTransport: publicInput ? ['publicUrl'] : ['dataUrl'],
       async: capability === 'video.generate',
       protocols: [item.protocol],
     }],

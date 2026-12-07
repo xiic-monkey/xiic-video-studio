@@ -139,6 +139,26 @@ describe('nodeParams', () => {
     expect(nodeParams(doc.nodes.i, 'image.generate').count).toBe(4);
   });
 
+  it('造型变体的画幅跟着上游三视图走', () => {
+    // 换装稿必须和母版设定稿同画幅：业内换装流程就是这么做的。
+    const doc = makeDoc(
+      [node('c', 'character', { layout: 'landscape' }), node('v', 'variant')],
+      [edge('e1', 'c', 'v', 'image', 'references', 'reference_image')],
+    );
+    expect(nodeParams(doc.nodes.v, 'image.edit', undefined, { doc }).size).toBe('1536x1024');
+
+    const portrait = makeDoc(
+      [node('c', 'character', { layout: 'portrait' }), node('v', 'variant')],
+      [edge('e1', 'c', 'v', 'image', 'references', 'reference_image')],
+    );
+    expect(nodeParams(portrait.nodes.v, 'image.edit', undefined, { doc: portrait }).size).toBe('1024x1536');
+  });
+
+  it('造型变体没接三视图时按横版走', () => {
+    const doc = makeDoc([node('v', 'variant')], []);
+    expect(nodeParams(doc.nodes.v, 'image.generate', undefined, { doc }).size).toBe('1536x1024');
+  });
+
   it('carries the tts text so per-character pricing works', () => {
     const doc = makeDoc([node('a', 'audio', { text: '你好', voice: 'Chelsie', format: 'wav' })], []);
     expect(nodeParams(doc.nodes.a, 'audio.tts')).toEqual({ voice: 'Chelsie', format: 'wav', text: '你好' });
@@ -292,5 +312,32 @@ describe('画质增强', () => {
     expect(params.bitrateLevel).toBe('high');
     // 没填帧率就不下发：上游默认保持原片帧率。
     expect(params.fps).toBeUndefined();
+  });
+});
+
+describe('视频翻配', () => {
+  const DUB_CAP: ModelCapability = {
+    capability: 'video.dub',
+    inputTransport: ['publicUrl'],
+    async: false,
+  };
+
+  it('翻配节点跑的是翻配能力', () => {
+    const doc = makeDoc([node('d', 'dub')], []);
+    expect(runCapability(doc, doc.nodes.d)).toBe('video.dub');
+  });
+
+  it('下发目标语言与人声增强档位', () => {
+    const doc = makeDoc([node('d', 'dub', { targetLanguage: 'ja', dialogueEnhancement: 'high' })], []);
+    const params = nodeParams(doc.nodes.d, 'video.dub', { id: 'doubao-seed-audio-1-5-261128', capability: DUB_CAP });
+    expect(params.targetLanguage).toBe('ja');
+    expect(params.dialogueEnhancement).toBe('high');
+  });
+
+  it('没填时按目录默认值下发', () => {
+    const doc = makeDoc([node('d', 'dub', { targetLanguage: '', dialogueEnhancement: '' })], []);
+    const params = nodeParams(doc.nodes.d, 'video.dub', { id: 'doubao-seed-audio-1-5-261128', capability: DUB_CAP });
+    expect(params.targetLanguage).toBe('zh');
+    expect(params.dialogueEnhancement).toBe('off');
   });
 });

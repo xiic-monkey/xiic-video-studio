@@ -4,6 +4,7 @@ use crate::gateway::{self, AppError};
 use crate::production::repository::{record_asset_membership, AssetOrigin};
 use crate::security;
 use crate::AppState;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -259,6 +260,82 @@ pub fn mark_running(state: &AppState, run_id: &str) -> Result<RunRecord, String>
     run.status = "running".to_string();
     save_run(state, &run)?;
     Ok(run)
+}
+
+/// 这个运行名下还有没有在跑的任务。
+///
+/// 有活 job = 异步任务正在轮询，不能当孤儿处理。
+fn has_live_job(connection: &rusqlite::Connection, run_id: &str) -> bool {
+    connection
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE run_id=?1 AND status IN ('queued','submitted','polling')",
+            [run_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        > 0
+}
+
+/// 找出「没有活任务的挂起运行」（孤儿运行）。
+///
+/// 同步能力（生图等）不建 job 行：进程被换掉——重新编译、崩溃、关窗——
+/// 正在跑的请求会被硬生生打断。上游可能已经出图并计费，但响应只存在内存里，
+/// 随进程一起没了。这类记录会永远停在 running：界面一直显示「生成中」，
+/// 用户既看不到失败原因，也点不掉（取消只能改状态，拿不回结果）。
+///
+/// 判失败的依据是「记录还挂在 queued/running，但名下没有任何在跑的任务」。
+/// 异步任务由 jobs::resume_pending_on_start 恢复，它的 job 行仍在跑，不会被误伤。
+///
+/// `cutoff` 是本次进程的启动时刻：只认更早开始的运行。
+/// 这样并行开着的另一个实例刚发起的运行不会被误伤。
+///
+/// 状态以 payload 为准：runs 表的 status 列只是冗余索引，可能滞后。
+pub fn orphan_runs(state: &AppState, cutoff: DateTime<Utc>) -> Vec<RunRecord> {
+    let Ok(path) = db_path(state) else { return Vec::new() };
+    let Ok(connection) = db::open(&path) else { return Vec::new() };
+    let rows: Vec<(String, String)> = match connection.prepare("SELECT id, payload FROM runs") {
+        Ok(mut statement) => match statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?))) {
+            Ok(mapped) => mapped.filter_map(|row| row.ok()).collect(),
+            Err(_) => return Vec::new(),
+        },
+        Err(_) => return Vec::new(),
+    };
+    let mut orphans = Vec::new();
+    for (run_id, payload) in rows {
+        let Ok(run) = serde_json::from_str::<RunRecord>(&payload) else { continue };
+        if !matches!(run.status.as_str(), "queued" | "running") {
+            continue;
+        }
+        if has_live_job(&connection, &run_id) {
+            continue;
+        }
+        // 开始时间在本进程启动之后 = 别的实例正在跑的，不能动。
+        let started = DateTime::parse_from_rfc3339(&run.started_at)
+            .map(|value| value.with_timezone(&Utc))
+            .unwrap_or(Utc::now());
+        if started >= cutoff {
+            continue;
+        }
+        orphans.push(run);
+    }
+    orphans
+}
+
+/// 把孤儿运行改判成失败，并通知界面。
+///
+/// 返回被改判的运行数。
+pub fn reconcile_orphan_runs(app: &AppHandle, state: &AppState, cutoff: DateTime<Utc>) -> usize {
+    let orphans = orphan_runs(state, cutoff);
+    for run in &orphans {
+        let error = AppError::new(
+            "RUN_INTERRUPTED",
+            "应用重启中断了这次运行，结果已丢失，请重新运行",
+            true,
+        );
+        // 保留原有的尝试轨迹：空轨迹会把已经记下的供应商切换过程抹掉。
+        fail_run(app, state, run, error, run.route.clone());
+    }
+    orphans.len()
 }
 
 /// 开始执行时把运行标记成 running 并通知界面。
@@ -1409,6 +1486,85 @@ mod tests {
             })
             .expect("status");
         assert_eq!(status, "succeeded");
+    }
+
+    /// 进程被换掉时，正在跑的同步生图会被硬生生打断：记录永远停在 running，
+    /// 界面就一直显示「生成中」。启动对账必须把它们认出来改判成失败。
+    #[test]
+    fn orphan_runs_are_pending_without_a_live_job() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = crate::AppState {
+            db_path: std::sync::Mutex::new(dir.path().join("db.sqlite3")),
+            data_dir: dir.path().to_path_buf(),
+        };
+        // 同步生图：没有 job 行，进程一换就成孤儿。
+        let mut sync = create_run(&state, &request("cache-orphan")).expect("create");
+        sync.status = "running".to_string();
+        save_run(&state, &sync).expect("save");
+        // 异步任务：job 行还活着，不能误伤。
+        let mut async_run = create_run(&state, &request("cache-async")).expect("create");
+        async_run.status = "running".to_string();
+        save_run(&state, &async_run).expect("save");
+        let connection = db::open(&runs_db_path(&state)).expect("db");
+        connection
+            .execute(
+                "INSERT INTO jobs (id, run_id, provider_id, capability, remote_task_id, status, attempts, next_poll_at, payload, updated_at)
+                 VALUES ('job_live', ?1, 'p', 'video.generate', 'task_1', 'polling', 0, NULL, '{}', ?2)",
+                rusqlite::params![async_run.id, chrono::Utc::now().to_rfc3339()],
+            )
+            .expect("insert");
+        // 已经完成的运行不该被当成孤儿。
+        let mut done = create_run(&state, &request("cache-done")).expect("create");
+        done.status = "succeeded".to_string();
+        save_run(&state, &done).expect("save");
+
+        let orphans = orphan_runs(&state, Utc::now());
+        assert_eq!(orphans.len(), 1);
+        assert_eq!(orphans[0].id, sync.id);
+    }
+
+    /// job 行已终态的运行同样算孤儿：它没有任何在跑的任务，
+    /// 却还挂在 queued/running，界面会一直显示「生成中」。
+    #[test]
+    fn a_finished_job_does_not_keep_a_pending_run_alive() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = crate::AppState {
+            db_path: std::sync::Mutex::new(dir.path().join("db.sqlite3")),
+            data_dir: dir.path().to_path_buf(),
+        };
+        let mut run = create_run(&state, &request("cache-closed")).expect("create");
+        run.status = "running".to_string();
+        save_run(&state, &run).expect("save");
+        let connection = db::open(&runs_db_path(&state)).expect("db");
+        connection
+            .execute(
+                "INSERT INTO jobs (id, run_id, provider_id, capability, remote_task_id, status, attempts, next_poll_at, payload, updated_at)
+                 VALUES ('job_closed', ?1, 'p', 'video.generate', 'task_1', 'failed', 0, NULL, '{}', ?2)",
+                rusqlite::params![run.id, chrono::Utc::now().to_rfc3339()],
+            )
+            .expect("insert");
+
+        let orphans = orphan_runs(&state, Utc::now());
+        assert_eq!(orphans.len(), 1);
+        assert_eq!(orphans[0].id, run.id);
+    }
+
+    /// 并行开着的另一个实例刚发起的运行不能被当成孤儿：
+    /// 它的开始时间晚于本进程的启动时刻。
+    #[test]
+    fn runs_started_after_the_process_boot_are_not_orphans() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = crate::AppState {
+            db_path: std::sync::Mutex::new(dir.path().join("db.sqlite3")),
+            data_dir: dir.path().to_path_buf(),
+        };
+        let mut run = create_run(&state, &request("cache-fresh")).expect("create");
+        run.status = "running".to_string();
+        save_run(&state, &run).expect("save");
+
+        // 截止时刻早于运行开始时间 = 运行属于更晚启动的实例。
+        let orphans = orphan_runs(&state, Utc::now() - chrono::Duration::minutes(5));
+        assert!(orphans.is_empty());
     }
 
     fn seed_profile(state: &crate::AppState, id: &str, async_job: bool) {

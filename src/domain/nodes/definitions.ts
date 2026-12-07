@@ -1,7 +1,8 @@
 import { newId } from '../ids';
+import { DUB_ENHANCEMENT_OPTIONS, DUB_TARGET_LANGUAGES } from '../providers/catalog';
 import type { BoardNode, EdgeRole, ProviderProfile } from '../types';
 import type {
-  AudioNodeData, BusinessNodeData, ChapterScriptNodeData, CharacterNodeData, CharacterProfileNodeData, FieldDef, GroupNodeData, ImageNodeData,
+  AudioNodeData, BusinessNodeData, ChapterScriptNodeData, CharacterNodeData, CharacterProfileNodeData, DubNodeData, FieldDef, GroupNodeData, ImageNodeData,
   InpaintNodeData, Issue, LocationProfileNodeData, LocationVariantNodeData, NodeContext, NodeDefinition, NoteNodeData, PortDef, ScriptNodeData,
   ShotBreakdownNodeData, ShotPromptNodeData, StoryboardNodeData, TextNodeData, UpscaleNodeData, VideoNodeData,
 } from './types';
@@ -163,6 +164,32 @@ function upscaleNode(): NodeDefinition<UpscaleNodeData> {
     createDefaults: () => ({ note: '', resolution: '1080p', bitrateLevel: 'medium' }),
     validate: () => [],
     actions: [{ key: 'enhance', label: '增强画质', capability: 'video.upscale' }],
+  };
+}
+
+/**
+ * 视频翻配节点。
+ *
+ * 视频进、视频出：给一条已经有原声的片子重新配音（换语言、压背景音）。
+ * 它和画质增强是同一类「处理已有素材」的节点——不生成新画面，只改音轨。
+ *
+ * 输入端口用 reference_video 角色：网关按角色取待翻配的视频地址，
+ * 与画质增强走同一条素材通路（本地素材先传素材桶拿公网链接）。
+ */
+function dubNode(): NodeDefinition<DubNodeData> {
+  return {
+    type: 'dub', typeVersion: 1, title: '视频翻配', category: 'media',
+    inputs: [
+      { key: 'source', label: '待翻配视频', dataType: 'video', role: 'reference_video', required: true },
+    ],
+    outputs: [{ key: 'video', label: '翻配视频', dataType: 'video' }],
+    fields: [
+      { key: 'targetLanguage', label: '目标语言', type: 'select', options: DUB_TARGET_LANGUAGES },
+      { key: 'dialogueEnhancement', label: '人声增强', type: 'select', options: DUB_ENHANCEMENT_OPTIONS },
+    ],
+    createDefaults: () => ({ targetLanguage: 'zh', dialogueEnhancement: 'off' }),
+    validate: () => [],
+    actions: [{ key: 'dub', label: '翻配音轨', capability: 'video.dub' }],
   };
 }
 
@@ -774,8 +801,15 @@ function variantNode(): NodeDefinition<BusinessNodeData> {
         { label: '战损', value: 'battle' }, { label: '妆造', value: 'makeup' },
       ] },
       { key: 'note', label: '变体要求', type: 'text', placeholder: '例如：第 3 集·湿发、左脸擦伤' },
+      // 换装稿默认和母版三视图同版式：业内换装流程就是这么做的，
+      // 版式一换，模型就会重新构图，同一个角色在不同稿子里长得都不一样。
+      { key: 'layout', label: '版式', type: 'select', options: [
+        { label: '跟随三视图', value: 'follow' },
+        { label: '横版：面部特写 + 正/侧/背', value: 'landscape' },
+        { label: '竖版：正/左/右/背 2×2', value: 'portrait' },
+      ] },
     ],
-    defaults: { variant: 'outfit', note: '' },
+    defaults: { variant: 'outfit', note: '', layout: 'follow' },
   });
 }
 
@@ -837,6 +871,7 @@ const registry = new Map<string, NodeDefinition<any>>([
   ['image', imageNode()],
   ['video', videoNode()],
   ['upscale', upscaleNode()],
+  ['dub', dubNode()],
   ['audio', audioNode()],
   ['script', scriptNode()],
   ['chapter_script', chapterScriptNode()],

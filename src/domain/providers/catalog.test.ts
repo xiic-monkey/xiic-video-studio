@@ -151,4 +151,26 @@ describe('model catalog', () => {
     expect(older.maxReferenceAudios).toBe(3);
     expect(catalogCapability('MiniMax-H3', 'video.generate')?.supportsNativeAudio).toBe(true);
   });
+
+  it('declares Seed Audio 1.5 as a synchronous dubbing model', () => {
+    const capability = catalogCapability('doubao-seed-audio-1-5-261128', 'video.dub')!;
+    expect(capability.protocols).toEqual(['ark-audio-dub']);
+    // 同步接口：跑一次直接回成品，不建异步任务。
+    expect(capability.async).toBe(false);
+    // 上游只收公网视频地址。
+    expect(capability.inputTransport).toEqual(['publicUrl']);
+    expect(catalogModel('doubao-seed-audio-1-5-261128')?.defaults?.submitPath)
+      .toBe('/api/v3/contents/generations');
+  });
+
+  it('offers the dubbing params: target language and dialogue enhancement', () => {
+    const keys = catalogParams('doubao-seed-audio-1-5-261128', 'video.dub').map((param) => param.key);
+    expect(keys).toEqual(['targetLanguage', 'dialogueEnhancement']);
+    const languages = catalogParamOptions('doubao-seed-audio-1-5-261128', 'video.dub', 'targetLanguage')
+      ?.map((option) => option.value);
+    expect(languages).toHaveLength(30);
+    // 带地区后缀的语言代码大小写是接口认的，不能写成小写。
+    expect(languages).toContain('pt-BR');
+    expect(languages).toContain('es-ES');
+  });
 });

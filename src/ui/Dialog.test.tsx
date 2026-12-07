@@ -85,22 +85,41 @@ describe('Dialog', () => {
   });
 
   it('open=false 时不渲染', () => {
-    const { container } = render(
+    render(
       <Dialog open={false} onClose={() => undefined} label="测试">
         <button type="button">按钮</button>
       </Dialog>,
     );
-    expect(container.querySelector('.dialog-backdrop')).toBeNull();
+    expect(document.querySelector('.dialog-backdrop')).toBeNull();
   });
 
   it('placement=left 时渲染成左侧抽屉', () => {
-    const { container } = render(
+    render(
       <Dialog open onClose={() => undefined} label="资产库" placement="left" className="asset-drawer">
         <button type="button">按钮</button>
       </Dialog>,
     );
-    expect(container.querySelector('.dialog-backdrop.is-left')).not.toBeNull();
-    expect(container.querySelector('.asset-drawer.is-left')).not.toBeNull();
+    expect(document.querySelector('.dialog-backdrop.is-left')).not.toBeNull();
+    expect(document.querySelector('.asset-drawer.is-left')).not.toBeNull();
+  });
+
+  /**
+   * 弹窗必须挂到 body 上。
+   *
+   * 画布节点与视口都带 transform（React Flow 靠它缩放），transform 会让
+   * position: fixed 的后代改以该元素为定位基准，弹窗就被困在节点盒子里，
+   * 跟着缩放成一小块。所以这里断言遮罩不在调用处的 DOM 里。
+   */
+  it('挂到 body 上，不留在带 transform 的祖先里', () => {
+    const { container } = render(
+      <div style={{ transform: 'scale(0.3)' }}>
+        <Dialog open onClose={() => undefined} label="测试">
+          <button type="button">按钮</button>
+        </Dialog>
+      </div>,
+    );
+    expect(container.querySelector('.dialog-backdrop')).toBeNull();
+    expect(document.querySelector('.dialog-backdrop')?.parentElement).toBe(document.body);
   });
 
   /**

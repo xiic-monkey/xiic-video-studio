@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Brush, CircleSlash, Copy, Lock, Pin, Play, Trash2, Unlock } from 'lucide-react';
+import { Brush, CircleSlash, Copy, Lock, Pin, Play, RotateCw, Trash2, Unlock } from 'lucide-react';
 import { createNode, getNodeDefinition } from '../domain/nodes/definitions';
 import { isMaskNode, maskAssetIdOf, sourceAssetIdOf } from '../domain/nodes/mask';
 import { referenceIdsOf, splitLayoutFor, SPLITTABLE_NODES, viewsOf } from '../domain/nodes/sheet';
@@ -344,6 +344,15 @@ export function Inspector() {
           <button
             type="button"
             className="studio-button secondary"
+            disabled={!def.actions.length || runBusy || Boolean(activeRun)}
+            onClick={() => nodeId && void requestRun(nodeId, undefined, { regenerate: true })}
+            title="跳过缓存，用同一份提示词重新生成一版"
+          >
+            <RotateCw size={12} /> 重新生成
+          </button>
+          <button
+            type="button"
+            className="studio-button secondary"
             disabled={!activeRun}
             onClick={() => nodeId && void cancelActiveRun(nodeId)}
           >
@@ -392,9 +401,6 @@ export function Inspector() {
               </div>
             ) : (
               <p className="inspector-note">运行后可拆成单张视角，勾选后作为本节点的参考图。</p>
-            )}
-            {referenceIds.length > 0 && (
-              <p className="inspector-note">已选 {referenceIds.length} 张作为参考图，会随运行一起发出。</p>
             )}
           </>
         )}
