@@ -1,5 +1,6 @@
 import { newId } from '../ids';
 import type { BoardDoc, BoardEdge, BoardNode } from '../types';
+import { danglingEdgeIds } from './dangling';
 
 export type GraphCommand =
   | { type: 'addNode'; node: BoardNode }
@@ -12,6 +13,7 @@ export type GraphCommand =
   | { type: 'connect'; edge: BoardEdge }
   | { type: 'connectMany'; edges: BoardEdge[] }
   | { type: 'disconnect'; edgeId: string }
+  | { type: 'pruneDanglingEdges' }
   | { type: 'setViewport'; viewport: BoardDoc['viewport'] }
   | { type: 'group'; groupId: string; childIds: string[]; label: string; sizes?: Record<string, { width: number; height: number }> }
   | { type: 'ungroup'; groupId: string };
@@ -102,6 +104,15 @@ export function applyGraphCommand(doc: BoardDoc, command: GraphCommand): BoardDo
     case 'disconnect': {
       const edges = { ...doc.edges };
       delete edges[command.edgeId];
+      return stamp({ ...doc, edges });
+    }
+    case 'pruneDanglingEdges': {
+      // 删节点时保留连线是故意的（好让用户重新连回去），
+      // 但有一端节点没了的边永远连不回去，只能一次性清掉。
+      const dangling = new Set(danglingEdgeIds(doc));
+      if (!dangling.size) return doc;
+      const edges = { ...doc.edges };
+      for (const id of dangling) delete edges[id];
       return stamp({ ...doc, edges });
     }
     case 'setViewport':

@@ -2,6 +2,7 @@ import type { Edge, Node } from '@xyflow/react';
 import type { BoardDoc, BoardNode, EdgeRole } from '../domain/types';
 import { getNodeDefinition, visibleInputPorts } from '../domain/nodes/definitions';
 import { validateConnection } from '../domain/graph/validate';
+import { danglingEdgeIds } from '../domain/graph/dangling';
 import type { NodeDefinition, PortDef } from '../domain/nodes/types';
 
 export interface StudioNodeData extends Record<string, unknown> {
@@ -231,7 +232,7 @@ export function toFlowEdges(doc: BoardDoc, selectedIds?: ReadonlySet<string>): E
 }
 
 export function danglingEdgeCount(doc: BoardDoc): number {
-  return Object.values(doc.edges).filter((edge) => !doc.nodes[edge.source] || !doc.nodes[edge.target]).length;
+  return danglingEdgeIds(doc).length;
 }
 
 /** 素材能接的输入端口，按优先级排（越小越优先）。 */

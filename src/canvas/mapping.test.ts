@@ -6,6 +6,7 @@ import { edge, makeDoc, node } from '../domain/graph/testFixtures';
 import { topoSort } from '../domain/graph/topo';
 import { validateBoard } from '../domain/graph/validate';
 import { danglingEdgeCount, pickDropPort, planDropConnection, recordMeasured, resetMappingCaches, toFlowEdges, toFlowNodes } from './mapping';
+import { danglingEdgeIds } from '../domain/graph/dangling';
 import { createNode, getNodeDefinition } from '../domain/nodes/definitions';
 
 function run(nodeId: string, id: string): RunRecord {
@@ -60,6 +61,15 @@ describe('canvas mapping', () => {
     const doc = makeDoc([node('t', 'text')], [edge('e1', 't', 'missing')]);
     expect(toFlowEdges(doc)).toEqual([]);
     expect(danglingEdgeCount(doc)).toBe(1);
+  });
+
+  it('lists the dangling edge ids so they can be pruned', () => {
+    const doc = makeDoc(
+      [node('t', 'text'), node('i', 'image')],
+      [edge('ok', 't', 'i'), edge('half', 't', 'missing'), edge('orphan', 'gone', 'gone')],
+    );
+    expect(danglingEdgeIds(doc)).toEqual(['half', 'orphan']);
+    expect(danglingEdgeCount(doc)).toBe(2);
   });
 
   it('marks selected edges visually so the click is visible', () => {

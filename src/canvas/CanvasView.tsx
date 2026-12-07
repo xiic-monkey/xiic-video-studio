@@ -19,6 +19,8 @@ import { hasImageInDataTransfer, imageBytesFromDataTransfer, toBase64 } from '..
 import { useAssetStore } from '../stores/assetStore';
 import { useStudioStore } from '../stores/studioStore';
 import { danglingEdgeCount, nodeColor, planDropConnection, recordMeasured, subscribeMeasured, toFlowEdges, toFlowNodes } from './mapping';
+import { danglingEdgeIds } from '../domain/graph/dangling';
+import { confirmAction } from '../ui/confirmStore';
 import * as clipboard from './clipboard';
 
 /**
@@ -126,6 +128,30 @@ function CanvasInner() {
     if (!groupId || store.board?.nodes[groupId]?.type !== 'group') return;
     store.apply({ type: 'ungroup', groupId });
     store.selectMany([]);
+  }, []);
+
+  /**
+   * 清掉断开的引用。
+   *
+   * 删节点时连线是故意保留的（好让用户重新连回去），但有一端节点没了的边
+   * 永远连不回去：它们画不出来、也点不中，只能靠这里一次性清掉。
+   * 这一步是可撤销的：走的是正常的 apply 命令，撤销能把边原样恢复；
+   * 但按钮就摆在工具栏上，误点一次就是整片删除，所以先弹确认框。
+   */
+  const pruneDangling = useCallback(async () => {
+    const board = useBoardStore.getState().board;
+    if (!board) return;
+    const count = danglingEdgeIds(board).length;
+    if (!count) return;
+    const confirmed = await confirmAction({
+      title: '清理断开的引用',
+      message: `删掉 ${count} 条已断开的连线？`,
+      detail: '这些连线至少有一端的节点已被删除，画不出来、也无法重新连接。清理后仍可用撤销恢复。',
+      confirmText: '清理',
+    });
+    if (!confirmed) return;
+    useBoardStore.getState().apply({ type: 'pruneDanglingEdges' });
+    useBoardStore.getState().notify(`已清理 ${count} 条断开的引用`, 'success');
   }, []);
 
   const onNodesChange = useCallback((changes: NodeChange[]) => {
@@ -628,7 +654,16 @@ function CanvasInner() {
         <span className="canvas-toolbar-spacer" />
         <button className="canvas-tool" onClick={() => useBoardStore.getState().undo()} disabled={!canUndo}>撤销</button>
         <button className="canvas-tool" onClick={() => useBoardStore.getState().redo()} disabled={!canRedo}>重做</button>
-        {dangling > 0 && <span className="canvas-warning">{dangling} 条断开的引用</span>}
+        {dangling > 0 && (
+          <button
+            type="button"
+            className="canvas-warning canvas-warning-action"
+            title="删掉已断开的连线（可撤销）"
+            onClick={() => { void pruneDangling(); }}
+          >
+            {dangling} 条断开的引用 · 清理
+          </button>
+        )}
       </div>
       <ReactFlow
         nodes={nodes}

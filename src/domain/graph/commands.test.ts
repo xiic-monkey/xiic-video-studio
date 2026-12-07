@@ -104,3 +104,33 @@ describe('嵌套分组保持绝对位置', () => {
     expect({ x: next.nodes.N.position.x + next.nodes.B.position.x, y: next.nodes.N.position.y + next.nodes.B.position.y }).toEqual({ x: 300, y: 300 });
   });
 });
+
+/**
+ * 清理断开的引用。
+ *
+ * 删节点时连线故意留着，好让用户重新连回去；但有一端节点没了的边
+ * 永远连不回去，只能一次性清掉。
+ */
+describe('pruneDanglingEdges', () => {
+  it('删掉已断开的连线（任一端节点没了），留下还能用的', () => {
+    const doc = makeDoc(
+      [node('a', 'text'), node('b', 'image')],
+      [edge('ok', 'a', 'b'), edge('half', 'a', 'gone'), edge('orphan', 'gone', 'gone')],
+    );
+    const next = applyGraphCommand(doc, { type: 'pruneDanglingEdges' });
+    expect(Object.keys(next.edges)).toEqual(['ok']);
+  });
+
+  it('没有断开的连线时不动画布，也不更新时间戳', () => {
+    const doc = makeDoc([node('a', 'text'), node('b', 'image')], [edge('ok', 'a', 'b')]);
+    const next = applyGraphCommand(doc, { type: 'pruneDanglingEdges' });
+    expect(next).toBe(doc);
+  });
+
+  it('节点与连线都在的画布不受影响', () => {
+    const doc = makeDoc([node('a', 'text'), node('b', 'image')], [edge('ok', 'a', 'b')]);
+    const next = applyGraphCommand(doc, { type: 'pruneDanglingEdges' });
+    expect(next.edges.ok).toBeDefined();
+    expect(next.nodes.a).toBeDefined();
+  });
+});
