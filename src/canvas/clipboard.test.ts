@@ -22,7 +22,9 @@ describe('canvas clipboard', () => {
     const pasted = pasteNodes(doc)![0];
     expect(pasted.type).toBe('image');
     expect(pasted.data).toEqual(doc.nodes.n1.data);
-    expect(pasted.position).toEqual({ x: 50, y: 60 });
+    // 副本落在原节点右侧的空位：卡片宽 264，右移 40 会有一大半压在原件上。
+    expect(pasted.position.x).toBeGreaterThanOrEqual(10 + 264);
+    expect(pasted.position.y).toBe(20);
   });
 
   it('剪贴板按画布隔离：别的画布粘贴不出来', () => {
@@ -57,7 +59,8 @@ describe('canvas clipboard', () => {
     copyNodes(doc, ['A']);
     const pasted = pasteNodes(doc)![0];
     expect(pasted.parentId).toBeUndefined();
-    // A 原来绝对坐标是 (110,120)，粘贴右移 40 后应是 (150,160)。
-    expect(pasted.position).toEqual({ x: 150, y: 160 });
+    // A 原来绝对坐标是 (110,120)，副本落在它右侧，不该回到局部坐标附近。
+    expect(pasted.position.x).toBeGreaterThanOrEqual(110 + 264);
+    expect(pasted.position.y).toBe(120);
   });
 });

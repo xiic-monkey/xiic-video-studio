@@ -51,8 +51,9 @@ describe('shot execution nodes', () => {
   });
 
   it('prefers a node whose type matches the action', () => {
-    const doc = board([node('img_1', 'image'), node('grid_1', 'storyboard')]);
-    expect(resolveShotExecutionNode({ board: doc, executions: {}, action: 'storyboard' }).nodeId).toBe('grid_1');
+    // 动作名与节点类型同名时优先用它：video 动作先找视频节点。
+    const doc = board([node('img_1', 'image'), node('vid_1', 'video')]);
+    expect(resolveShotExecutionNode({ board: doc, executions: {}, action: 'video' }).nodeId).toBe('vid_1');
   });
 
   it('maps video and dialogue to their own capabilities', () => {

@@ -56,10 +56,40 @@ export async function deleteStudioProject(projectId: string): Promise<void> {
   await invoke('delete_studio_project', { projectId });
 }
 
-/** 把素材从项目里移除。素材本体可能被别的项目共用，所以只解除关联。 */
+/**
+ * 把素材从项目里移除（只是从资产库里摘掉收录）。
+ *
+ * 素材本体（磁盘文件与库行）保留：节点、运行记录照旧能用它，
+ * 之后还能从节点右键把它收回资产库。
+ */
 export async function deleteProjectAsset(projectId: string, assetId: string): Promise<void> {
   if (!isTauri()) return;
   await invoke('delete_project_asset', { projectId, assetId });
+}
+
+/** 把素材重新收录进项目资产库：节点右键「保存到资产库」用这条。 */
+export async function addProjectAsset(projectId: string, assetId: string): Promise<AssetRef> {
+  if (!isTauri()) throw new Error('素材管理只能在桌面应用中运行');
+  return invoke<AssetRef>('add_project_asset', { projectId, assetId });
+}
+
+/** 素材的引用情况：是否在资产库里、被谁用着、还能不能还原。 */
+export interface AssetUsage {
+  /** 是否还收录在本项目的资产库里。 */
+  inLibrary: boolean;
+  /** 全部引用处数（画布节点、运行、任务、制作数据）。 */
+  references: number;
+  /** 画布上的引用处数。 */
+  boardReferences: number;
+  /** 别的项目也在用的数量。 */
+  sharedProjects: number;
+  /** 磁盘上的素材文件是否还在。 */
+  fileExists: boolean;
+}
+
+export async function assetUsage(projectId: string, assetId: string): Promise<AssetUsage> {
+  if (!isTauri()) return { inLibrary: false, references: 0, boardReferences: 0, sharedProjects: 0, fileExists: false };
+  return invoke<AssetUsage>('asset_usage', { projectId, assetId });
 }
 
 /**
@@ -83,13 +113,13 @@ export async function saveProviderProfile(profile: ProviderProfile): Promise<voi
   await invoke('save_provider_profile', { profile });
 }
 
-/** 删掉一家供应商配置，连同它留在钥匙串里的密钥。 */
+/** 删掉一家供应商配置，连同它留在本机数据库里的密钥。 */
 export async function deleteProviderProfile(providerId: string): Promise<void> {
   if (!isTauri()) return;
   await invoke('delete_provider_profile', { providerId });
 }
 
-/** API Key 只写入系统钥匙串，明文不会回到前端。 */
+/** API Key 只写入本机数据库，明文不会回到前端。 */
 export async function setProviderKey(providerId: string, apiKey: string): Promise<void> {
   if (!isTauri()) return;
   await invoke('save_provider_credential', { providerId, apiKey });
@@ -491,11 +521,24 @@ export async function pickExportTarget(projectId: string): Promise<{ id: string;
 }
 
 
-/** 资产库：项目 ID 是授权边界，缺少项目时不读取任何素材。 */
+/**
+ * 资产库：项目 ID 是授权边界，缺少项目时不读取任何素材。
+ *
+ * 后端每页只给 100 条，必须一直翻到没有下一页：
+ * 只取第一页的话，老素材在库里会凭空消失，看起来像「生成的资产没进库」。
+ */
 export async function listAssets(projectId?: string): Promise<AssetRef[]> {
   if (!isTauri() || !projectId) return [];
-  const page = await invoke<ProjectAssetPage>('list_project_assets', { projectId, kind: null, query: null, cursor: null });
-  return page.items;
+  const items: AssetRef[] = [];
+  let cursor: string | null = null;
+  // 上限只是防呆：正常项目远到不了这个页数。
+  for (let page = 0; page < 100; page += 1) {
+    const result: ProjectAssetPage = await invoke<ProjectAssetPage>('list_project_assets', { projectId, kind: null, query: null, cursor });
+    items.push(...result.items);
+    cursor = result.nextCursor ?? null;
+    if (!cursor) break;
+  }
+  return items;
 }
 
 /** 拆帧：把设定图按版式切成各视角，返回每个视角的资产 id。 */

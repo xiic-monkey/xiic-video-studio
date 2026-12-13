@@ -7,7 +7,7 @@ use crate::AppState;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -488,7 +488,7 @@ pub async fn execute_run(
         let Some(capability) = model.capability(&request.capability).cloned() else {
             continue;
         };
-        let Some(api_key) = crate::provider_key_secret(&candidate.key_ref) else {
+        let Some(api_key) = crate::provider_key_secret(&state, &candidate.key_ref) else {
             continue;
         };
         let inputs = match prepare_inputs(&state, &request, &capability, &host).await {
@@ -723,13 +723,54 @@ async fn store_outputs(
             "model": run.model,
             "promptHash": run.prompt_snapshot.get("hash"),
         });
-        let asset = assets::store_bytes(&state.data_dir, &bytes, &output.kind, &mime, provenance)
+        let asset = assets::store_bytes(&state.data_dir, &bytes, &output.kind, &mime, provenance.clone())
             .map_err(|message| AppError::new("STORAGE_WRITE_FAILED", message, false))?;
         save_asset(state, &asset)?;
         let _ = app.emit("asset/created", &asset);
+
+        // 时序关键帧：模型一次只出一张图，这里画的是一张 2×2 对照图。
+        // 产物要是 4 张独立的关键帧（每张能单独接给视频节点），
+        // 所以把那张图裁成四块，原图也入库但不算节点产物。
+        if run.node_type.as_deref() == Some("continuity") && output.kind == "image" {
+            let views = split_keyframes(&state.data_dir, &bytes, provenance)
+                .map_err(|message| AppError::new("SPLIT_KEYFRAMES_FAILED", message, false))?;
+            for view in views {
+                save_asset(state, &view.asset)?;
+                let _ = app.emit("asset/created", &view.asset);
+                assets_out.push(view.asset);
+            }
+            continue;
+        }
         assets_out.push(asset);
     }
     Ok(assets_out)
+}
+
+/// 时序关键帧：把一张 2×2 对照图裁成 4 张独立的关键帧。
+///
+/// 模型一次只出一张图，所以关键帧节点先画一张 2×2 对照图——这样四帧里
+/// 一定是同一个人、同一套衣服、同一束光。跑完再裁开，每张才能单独
+/// 接给视频节点当首帧或参考图。
+fn split_keyframes(
+    root: &Path,
+    bytes: &[u8],
+    provenance: Value,
+) -> Result<Vec<crate::sheet::SplitView>, String> {
+    let pieces = crate::sheet::split_sheet(
+        bytes,
+        crate::sheet::SheetLayout::Grid { cols: 2, rows: 2 },
+    )?;
+    let mut scoped = provenance;
+    scoped["kind"] = json!("keyframe");
+    let mut views = crate::sheet::store_views(root, pieces, scoped)?;
+    // 阶段名写清楚：候选列表里要能看出这是哪一帧。
+    let labels = ["前 3 秒", "当前", "后 3 秒", "收势"];
+    for (index, view) in views.iter_mut().enumerate() {
+        if let Some(label) = labels.get(index) {
+            view.label = (*label).to_string();
+        }
+    }
+    Ok(views)
 }
 
 /// 轮询器只持有 db_path / data_dir，这里现场组装一个临时 AppState 复用同一条落盘路径。
@@ -1115,6 +1156,35 @@ mod tests {
 
     fn runs_db_path(state: &crate::AppState) -> PathBuf {
         state.db_path.lock().expect("lock").clone()
+    }
+
+    /// 时序关键帧：一张 2×2 对照图裁成 4 张独立的关键帧，阶段名要能看懂。
+    #[test]
+    fn keyframes_split_into_four_named_assets() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut image = image::RgbaImage::new(800, 800);
+        for (x, y, pixel) in image.enumerate_pixels_mut() {
+            let value = ((x / 100 + y / 100) % 2) as u8 * 255;
+            *pixel = image::Rgba([value, 128, 200, 255]);
+        }
+        let mut buffer = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut buffer, image::ImageFormat::Png)
+            .expect("png");
+        let views = split_keyframes(
+            directory.path(),
+            &buffer.into_inner(),
+            json!({"projectId": "p1", "nodeId": "n1"}),
+        )
+        .expect("split");
+        assert_eq!(views.len(), 4);
+        assert_eq!(views[0].label, "前 3 秒");
+        assert_eq!(views[3].label, "收势");
+        for view in &views {
+            assert!(directory.path().join(&view.asset.path).exists(), "关键帧要落盘");
+            assert_eq!(view.asset.kind, "image");
+            assert_eq!(view.asset.provenance["kind"], "keyframe");
+        }
     }
 
     #[test]

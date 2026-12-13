@@ -1,14 +1,26 @@
 import { describe, expect, it } from 'vitest';
-import { createNode, edgeRoleFor, getNodeDefinition, listNodeDefinitions, visibleInputPorts } from './definitions';
+import {
+  createNode, edgeRoleFor, getNodeDefinition, listNodeDefinitions, VIDEO_PORTS_BY_MODE, VIDEO_PORT_MODE, visibleInputPorts,
+  type VideoMode,
+} from './definitions';
 
 describe('node definitions', () => {
   it('registers the primitive nodes plus the business ones', () => {
     expect(listNodeDefinitions().map((def) => def.type).sort())
       .toEqual([
         'audio', 'audio_source', 'chapter_script', 'character', 'character_profile', 'continuity', 'coverage', 'dub', 'expression', 'group', 'image',
-        'image_source', 'inpaint', 'location_profile', 'location_variant', 'note', 'redraw', 'script', 'shot_breakdown', 'shot_prompt',
-        'storyboard', 'text', 'text_source', 'turnaround', 'upscale', 'variant', 'video', 'video_source',
+        'image_source', 'inpaint', 'location_profile', 'location_variant', 'note', 'scene', 'scene_cast', 'script', 'shot_breakdown', 'shot_prompt',
+        'text', 'text_source', 'turnaround', 'upscale', 'variant', 'video', 'video_source',
       ]);
+  });
+
+  it('每个节点都写清楚了产物是什么', () => {
+    // 节点名字只说类别，用户看不出跑完会拿到手什么。
+    // 少写一句，界面上就会出现一个「用途不明确」的节点。
+    for (const def of listNodeDefinitions()) {
+      expect(def.product.trim(), `${def.type} 没写产物说明`).not.toBe('');
+      expect(def.product.length, `${def.type} 的产物说明太短`).toBeGreaterThan(4);
+    }
   });
 
   it('文本素材节点只输出文本、不用跑模型', () => {
@@ -113,6 +125,44 @@ describe('node definitions', () => {
     expect(def.validate(node, { providers: [] })[0]?.severity).toBe('warning');
   });
 
+  it('defines the scene sheet node as an image node with layout and state choices', () => {
+    const def = getNodeDefinition('scene')!;
+    expect(def.title).toBe('场景设定图');
+    expect(def.category).toBe('scene');
+    expect(def.actions[0].capability).toBe('image.generate');
+    expect(def.inputs.map((port) => port.key)).toEqual(['prompt', 'references']);
+    expect(def.outputs.map((port) => [port.key, port.dataType])).toEqual([['image', 'image']]);
+    // 设定图有自己的端口名：跟角色三视图对齐，资产库里一眼看出是设定稿。
+    expect(def.outputs[0].label).toBe('设定图');
+    const node = createNode('scene', { x: 0, y: 0 });
+    expect(node.data).toMatchObject({ locationName: '', layout: 'establish', state: '', size: '1536x1024' });
+    // 没写场景描述时不许跑：出了图也不知道是什么地方。
+    expect(def.validate(node, { providers: [] }).map((issue) => issue.code)).toContain('PROMPT_EMPTY');
+    expect(def.validate(node, { providers: [], hasUpstreamPrompt: true })).toEqual([]);
+  });
+
+  it('场景角色合成：档案与参考图分四路进来，出一张成品画面', () => {
+    const def = getNodeDefinition('scene_cast')!;
+    expect(def.title).toBe('场景角色合成');
+    expect(def.category).toBe('scene');
+    expect(def.actions[0].capability).toBe('image.generate');
+    // 两份档案 + 两组参考图：谁是谁靠端口名说清楚，不能混成一个「参考图」。
+    expect(def.inputs.map((port) => [port.key, port.dataType, port.multi])).toEqual([
+      ['prompt', 'text', undefined],
+      ['characterProfile', 'text', true],
+      ['locationProfile', 'text', true],
+      ['characterRefs', 'image', true],
+      ['sceneRefs', 'image', true],
+    ]);
+    expect(def.outputs.map((port) => [port.key, port.dataType])).toEqual([['image', 'image']]);
+    const node = createNode('scene_cast', { x: 0, y: 0 });
+    expect(node.data).toMatchObject({ locationName: '', prompt: '', negative: '', size: '1536x1024' });
+    // 没写画面要求时不许跑：出了图也不知道这一镜要什么。
+    expect(def.validate(node, { providers: [] }).map((issue) => issue.code)).toContain('PROMPT_EMPTY');
+    // 接了档案就等于有了提示词素材：本地不写也该放行。
+    expect(def.validate(node, { providers: [], hasUpstreamPrompt: true })).toEqual([]);
+  });
+
   it('does not ask for a local prompt when the node already has an upstream one', () => {
     const def = getNodeDefinition('character')!;
     const node = createNode('character', { x: 0, y: 0 });
@@ -179,6 +229,30 @@ describe('node definitions', () => {
     const textOut = getNodeDefinition('text')!.outputs[0];
     expect(edgeRoleFor(imageOut, start)).toBe('first_frame');
     expect(edgeRoleFor(textOut, prompt)).toBe('prompt');
+  });
+
+  it('模式表必须盖住视频节点的每一个输入端口', () => {
+    // 端口可见性是按「白名单」过滤的：给视频节点加了新端口却忘了写进模式表，
+    // 那个端口会在三种模式下全部消失，而且没有任何报错。
+    // 这条断言就是那道防线。
+    const def = getNodeDefinition('video')!;
+    const ports = def.inputs.map((port) => port.key);
+    const covered = [...new Set(Object.values(VIDEO_PORTS_BY_MODE).flat())].sort();
+    expect(covered).toEqual([...ports].sort());
+    // 素材端口必须写明归属模式：连线时才知道该把节点切到哪个模式。
+    // 反查表由正查表推导，所以这里真正要守的是「一个端口只能属于一个模式」——
+    // 写进两个模式会被推导悄悄取到后一个，切模式就会切错。
+    const modes = Object.keys(VIDEO_PORTS_BY_MODE) as VideoMode[];
+    for (const port of def.inputs) {
+      if (port.key === 'prompt') continue;
+      const owners = modes.filter((mode) => VIDEO_PORTS_BY_MODE[mode].includes(port.key));
+      expect(owners, port.key).toHaveLength(1);
+      expect(VIDEO_PORT_MODE[port.key], port.key).toBe(owners[0]);
+    }
+    // 表里也不能有节点上并不存在的端口。
+    for (const key of Object.keys(VIDEO_PORT_MODE)) {
+      expect(ports, key).toContain(key);
+    }
   });
 });
 

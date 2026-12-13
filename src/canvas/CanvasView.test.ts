@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { NODE_GROUPS } from './CanvasView';
-import { getNodeDefinition } from '../domain/nodes/definitions';
+import { NODE_GROUPS } from './toolbar';
+import { getNodeDefinition, listNodeDefinitions } from '../domain/nodes/definitions';
 
 describe('画布节点分组', () => {
   it('每一组里的节点类型都真的注册了：写错一个类型名工具栏就点不动', () => {
@@ -18,6 +18,13 @@ describe('画布节点分组', () => {
         expect(seen.has(type), `${type} 重复出现在 ${seen.get(type)} 与 ${group.label}`).toBe(false);
         seen.set(type, group.label);
       }
+    }
+  });
+
+  it('注册了的节点类型都进了工具栏：漏一个就是「节点存在但画布上点不出来」', () => {
+    const inToolbar = new Set<string>(NODE_GROUPS.flatMap((group) => [...group.types]));
+    for (const def of listNodeDefinitions()) {
+      expect(inToolbar.has(def.type), `${def.type} 没进任何工具栏分组`).toBe(true);
     }
   });
 

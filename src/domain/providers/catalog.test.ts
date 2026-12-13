@@ -61,7 +61,10 @@ describe('model catalog', () => {
     const ids = catalogModelsFor('video.generate').map((model) => model.id);
     expect(ids).toContain('MiniMax-H3');
     expect(ids).toContain('doubao-seedance-2-5-260628');
+    expect(ids).toContain('doubao-seedance-2-5-flash-261115');
     expect(ids).toContain('doubao-seedance-2-0-260128');
+    expect(ids).toContain('doubao-seedance-2-0-fast-260128');
+    expect(ids).toContain('doubao-seedance-2-0-mini-260615');
     expect(ids).toContain('magi-2');
   });
 
@@ -150,6 +153,61 @@ describe('model catalog', () => {
     expect(older.maxReferenceVideos).toBe(3);
     expect(older.maxReferenceAudios).toBe(3);
     expect(catalogCapability('MiniMax-H3', 'video.generate')?.supportsNativeAudio).toBe(true);
+  });
+
+  it('declares the cheaper Seedance tiers with their own limits', () => {
+    // 2.5-flash：2.5 系列同能力，但只有 480p/720p，参考素材上限减半，没有样片模式。
+    const flash = catalogCapability('doubao-seedance-2-5-flash-261115', 'video.generate')!;
+    expect(flash.durations).toEqual({ min: 4, max: 30, step: 1 });
+    expect(flash.resolutions).toEqual(['480p', '720p']);
+    expect(flash.maxReferenceImages).toBe(10);
+    expect(flash.maxReferenceVideos).toBe(5);
+    expect(flash.maxReferenceAudios).toBe(5);
+    expect(flash.supportsDraft).toBe(false);
+    expect(flash.supportsNativeAudio).toBe(true);
+    expect(flash.protocols).toEqual(['seedance-video']);
+    // 2.5 系列才有的两件事：可指定任务类型、允许只传参考音频。
+    expect(catalogModel('doubao-seedance-2-5-flash-261115')?.defaults?.seedance)
+      .toEqual({ taskType: true, audioOnly: true });
+
+    for (const id of ['doubao-seedance-2-0-fast-260128', 'doubao-seedance-2-0-mini-260615']) {
+      const capability = catalogCapability(id, 'video.generate')!;
+      expect(capability.durations, id).toEqual({ min: 4, max: 15, step: 1 });
+      expect(capability.resolutions, id).toEqual(['480p', '720p']);
+      expect(capability.maxReferenceImages, id).toBe(9);
+      expect(capability.maxReferenceVideos, id).toBe(3);
+      expect(capability.maxReferenceAudios, id).toBe(3);
+      expect(capability.supportsDraft, id).toBe(false);
+      expect(capability.protocols, id).toEqual(['seedance-video']);
+      // 2.0 系列没有 omni_reference_task_type，也不允许只传音频。
+      expect(catalogModel(id)?.defaults?.seedance, id).toEqual({ taskType: false, audioOnly: false });
+    }
+  });
+
+  it('hides the task type option on the Seedance tiers without omni_reference_task_type', () => {
+    const keys = (id: string) => catalogParams(id, 'video.generate').map((param) => param.key);
+    // 2.5 系列有：可以显式指定编辑 / 延长。
+    expect(keys('doubao-seedance-2-5-260628')).toContain('taskType');
+    expect(keys('doubao-seedance-2-5-flash-261115')).toContain('taskType');
+    // 2.0 系列没有：表单里出这个选项，用户选了只会拿到接口报错。
+    expect(keys('doubao-seedance-2-0-260128')).not.toContain('taskType');
+    expect(keys('doubao-seedance-2-0-fast-260128')).not.toContain('taskType');
+    expect(keys('doubao-seedance-2-0-mini-260615')).not.toContain('taskType');
+  });
+
+  it('keeps the Seedance duration and resolution options inside each model limit', () => {
+    const duration = (id: string) => catalogParams(id, 'video.generate')
+      .find((param) => param.key === 'duration');
+    expect(duration('doubao-seedance-2-5-260628')?.max).toBe(30);
+    expect(duration('doubao-seedance-2-5-flash-261115')?.max).toBe(30);
+    // 2.0 系列只有 15 秒。
+    expect(duration('doubao-seedance-2-0-260128')?.max).toBe(15);
+    expect(duration('doubao-seedance-2-0-fast-260128')?.max).toBe(15);
+    expect(duration('doubao-seedance-2-0-mini-260615')?.max).toBe(15);
+    expect(catalogParamOptions('doubao-seedance-2-0-fast-260128', 'video.generate', 'resolution')
+      ?.map((option) => option.value)).toEqual(['480p', '720p']);
+    expect(catalogParamOptions('doubao-seedance-2-5-flash-261115', 'video.generate', 'resolution')
+      ?.map((option) => option.value)).toEqual(['480p', '720p']);
   });
 
   it('declares Seed Audio 1.5 as a synchronous dubbing model', () => {

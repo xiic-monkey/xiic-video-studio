@@ -134,3 +134,30 @@ describe('pruneDanglingEdges', () => {
     expect(next.nodes.a).toBeDefined();
   });
 });
+
+describe('视频模式命令', () => {
+  it('切模式会断掉新模式不收的连线，提示词连线留着', () => {
+    const doc = makeDoc(
+      [node('t', 'text'), node('i', 'image'), node('v', 'video', { mode: 'reference', prompt: 'x' })],
+      [
+        edge('e1', 't', 'v'),
+        edge('e2', 'i', 'v', 'image', 'references', 'reference_image'),
+      ],
+    );
+    const next = applyGraphCommand(doc, { type: 'setVideoMode', nodeId: 'v', mode: 'firstLast' });
+    expect(next.nodes.v.data.mode).toBe('firstLast');
+    expect(next.edges.e2).toBeUndefined();
+    expect(next.edges.e1).toBeDefined();
+  });
+
+  it('切模式 + 连线是一条命令：状态不会停在半路', () => {
+    const doc = makeDoc(
+      [node('i', 'image'), node('v', 'video', { mode: 't2v', prompt: 'x' })],
+      [],
+    );
+    const link = edge('e1', 'i', 'v', 'image', 'references', 'reference_image');
+    const next = applyGraphCommand(doc, { type: 'connectWithMode', targetId: 'v', mode: 'reference', edge: link });
+    expect(next.nodes.v.data.mode).toBe('reference');
+    expect(next.edges.e1).toBeDefined();
+  });
+});

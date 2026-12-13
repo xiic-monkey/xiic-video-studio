@@ -98,3 +98,51 @@ export function locationProfileContent(node: BoardNode | undefined): string {
   if (!node || node.type !== 'location_profile') return '';
   return String(node.data.profile ?? '').trim();
 }
+
+/** 环境档案里的一个地点段落。 */
+export interface LocationBlock {
+  /** 地点名。 */
+  name: string;
+  /** 段落正文（已去掉「原文佐证」）。 */
+  text: string;
+}
+
+/**
+ * 把档案正文切成地点段落。
+ *
+ * 档案正文是几个地点块拼起来的（formatLocationProfile 的输出格式）：
+ * 每块以「地点：X」开头，空行分隔。
+ * 这里只认这个结构 —— 手写的、没有「地点：」开头的段落一律不算地点，
+ * 宁可少认也不要猜。
+ */
+export function locationBlocks(profileText: string): LocationBlock[] {
+  const blocks: LocationBlock[] = [];
+  for (const chunk of profileText.split(/\n{2,}/)) {
+    const lines = chunk.split('\n').map((line) => line.trim()).filter(Boolean);
+    if (!lines.length) continue;
+    const head = lines[0];
+    if (!head.startsWith('地点：')) continue;
+    const name = head.slice('地点：'.length).trim();
+    if (!name) continue;
+    const kept: string[] = [];
+    for (const line of lines.slice(1)) {
+      // 原文佐证是逐字引文，给人核对用的，不该进画面。
+      if (line.startsWith('原文佐证')) break;
+      kept.push(line);
+    }
+    blocks.push({ name, text: [head, ...kept].join('\n') });
+  }
+  return blocks;
+}
+
+/**
+ * 按地点名挑出一段档案。
+ *
+ * 场景设定图一次只画一个地方：档案整段喂给出图模型会把几个地点揉成一张怪图，
+ * 所以这里只取指定地点的那一段。找不到就返回 undefined，调用方按原样处理。
+ */
+export function pickLocationBlock(profileText: string, name: string): LocationBlock | undefined {
+  const wanted = name.trim();
+  if (!wanted) return undefined;
+  return locationBlocks(profileText).find((block) => block.name === wanted);
+}

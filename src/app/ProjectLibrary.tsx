@@ -3,6 +3,8 @@ import { Download, FileInput, FolderKanban, LayoutGrid, Plus, Trash2 } from 'luc
 import type { StudioProject } from '../domain/types';
 import { exportProject, pickExportDirectory, pickExportPath } from '../services/tauri';
 import { useStudioStore } from '../stores/studioStore';
+import { StylePackPicker } from '../ui/StylePackPicker';
+import type { StylePack } from '../domain/prompts/stylePresets';
 import { confirmAction } from '../ui/confirmStore';
 import { safeExportDirName, safeExportName } from './exportName';
 
@@ -18,6 +20,7 @@ export function ProjectLibrary({ onOpenBoard }: Props) {
   const createProject = useStudioStore((state) => state.createProject);
   const createBoard = useStudioStore((state) => state.createBoard);
   const removeProject = useStudioStore((state) => state.removeProject);
+  const updateStyleGuide = useStudioStore((state) => state.updateStyleGuide);
   const openLegacyImport = useStudioStore((state) => state.openLegacyImport);
   const [name, setName] = useState('');
   const [ratio, setRatio] = useState<StudioProject['aspectRatio']>('9:16');
@@ -110,13 +113,36 @@ export function ProjectLibrary({ onOpenBoard }: Props) {
     }
   }
 
+  /** 选风格包：整体覆盖项目的风格设置，并记下选了哪个包。 */
+  async function applyStylePack(pack: StylePack) {
+    try {
+      await updateStyleGuide({ ...pack.guide, presetId: pack.id });
+      setNotice(`已应用项目风格「${pack.label}」：本项目每个节点的提示词都会带上这一段。`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /** 清除风格：把风格字段清空并去掉包标记，之后不再自动注入。 */
+  async function clearStylePack() {
+    try {
+      await updateStyleGuide({
+        genre: '', visualStyle: '', colorLanguage: '', cameraLanguage: '',
+        era: '', constraints: '', negative: '', presetId: undefined,
+      });
+      setNotice('已清除项目风格');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : String(error));
+    }
+  }
+
   if (!current) {
     return (
       <div className="studio-library">
         <form className="studio-onboarding" onSubmit={submitProject}>
           <span className="studio-eyebrow">Frameforge · 画布优先</span>
           <h1>新建第一个项目</h1>
-          <p>项目承载画布、提示词与资产。所有生成都由你手动触发，密钥只保存在系统钥匙串。</p>
+          <p>项目承载画布、提示词与资产。所有生成都由你手动触发，密钥只保存在本机数据库。</p>
           <label className="studio-field">
             <span>项目名</span>
             <input value={name} onChange={(event) => setName(event.target.value)} placeholder="例如：雨夜追凶" autoFocus />
@@ -173,6 +199,7 @@ export function ProjectLibrary({ onOpenBoard }: Props) {
           </button>
         </div>
       </div>
+      <StylePackPicker guide={current.styleGuide} onApply={applyStylePack} onClear={clearStylePack} />
       <div className="studio-board-grid">
         {boards.map((board) => (
           <button key={board.id} className="studio-board-card" onClick={() => onOpenBoard(board.id)}>

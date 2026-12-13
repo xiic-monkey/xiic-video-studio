@@ -68,3 +68,27 @@ describe('画布迁移：本地素材节点拆成三种素材节点', () => {
     expect(migrateBoard(before)).toBe(before);
   });
 });
+
+describe('画布迁移：删掉的节点转成替代节点', () => {
+  it('分镜九宫格改成图片节点，连线不用重接', () => {
+    const before = doc(
+      [node('s', 'storyboard', { prompt: '一段戏' }), node('v', 'video', { mode: 'firstLast' })],
+      [edge('e1', 's', 'image', 'v', 'start', 'reference_image')],
+    );
+    const after = migrateBoard(before);
+    expect(after.nodes.s.type).toBe('image');
+    expect(after.nodes.s.data.prompt).toBe('一段戏');
+    expect(after.edges.e1.sourcePort).toBe('image');
+    expect(after.edges.e1.role).toBe('first_frame');
+  });
+
+  it('重绘改成图片节点，「只改哪里」并进提示词', () => {
+    const before = doc([
+      node('r', 'redraw', { prompt: '把衣服换成黑色风衣', note: '人物不要看镜头' }),
+    ], []);
+    const after = migrateBoard(before);
+    expect(after.nodes.r.type).toBe('image');
+    expect(after.nodes.r.data.prompt).toContain('把衣服换成黑色风衣');
+    expect(after.nodes.r.data.prompt).toContain('人物不要看镜头');
+  });
+});

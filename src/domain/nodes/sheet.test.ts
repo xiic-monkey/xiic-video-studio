@@ -9,7 +9,7 @@ describe('拆帧与参考图', () => {
     expect(splitLayoutFor(character)).toBe('landscape');
     const portrait = createNode('character', { x: 0, y: 0 }, { layout: 'portrait' });
     expect(splitLayoutFor(portrait)).toBe('portrait');
-    const grid = createNode('storyboard', { x: 0, y: 0 }, { grid: '4x4' });
+    const grid = createNode('coverage', { x: 0, y: 0 }, { grid: '4x4' });
     expect(splitLayoutFor(grid)).toBe('4x4');
     const turn = createNode('turnaround', { x: 0, y: 0 }, { steps: 16 });
     expect(splitLayoutFor(turn)).toBe('strip:16');

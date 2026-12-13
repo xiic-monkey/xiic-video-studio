@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import type { RunRecord } from '../domain/types';
-import type { CandidateKind } from '../inspector/model';
+import type { CandidateKind } from '../domain/nodes/candidate';
 import { useAssetUrl } from '../nodes/useAssetUrl';
 import { useTextAsset } from '../nodes/useTextAsset';
 import { Dialog } from './Dialog';

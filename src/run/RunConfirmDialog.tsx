@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { DUB_ENHANCEMENT_OPTIONS, DUB_TARGET_LANGUAGES } from '../domain/providers/catalog';
+import { videoModeLabel } from '../domain/nodes/definitions';
 import type { RunRequestDraft } from '../domain/run/prepare';
 import { Dialog } from '../ui/Dialog';
 import { useRunController } from './controller';
@@ -13,8 +14,6 @@ const CAPABILITY_LABEL: Record<string, string> = {
   'video.dub': '视频翻配',
   'audio.tts': '语音合成',
 };
-
-const MODE_LABEL: Record<string, string> = { t2v: '文生视频', firstLast: '首尾帧', reference: '全能参考' };
 
 /** 档位标签：花钱之前要让人看清这一条是样片还是交付版本。 */
 const TIER_LABEL: Record<string, string> = {
@@ -33,7 +32,7 @@ function paramLines(request: RunRequestDraft): string[] {
   switch (request.capability) {
     case 'video.generate': {
       const lines = [
-        `${MODE_LABEL[String(params.mode ?? '')] ?? String(params.mode ?? '')} · ${String(params.duration ?? '')} 秒 · ${String(params.resolution ?? '')} · ${String(params.ratio ?? '')}`,
+        `${videoModeLabel(params.mode)} · ${String(params.duration ?? '')} 秒 · ${String(params.resolution ?? '')} · ${String(params.ratio ?? '')}`,
         params.generateAudio ? '包含原生音频' : '不生成音频',
       ];
       const tier = TIER_LABEL[String(params.tier ?? '')];

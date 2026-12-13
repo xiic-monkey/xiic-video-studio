@@ -1,5 +1,5 @@
 use rusqlite::{Connection, TransactionBehavior};
-use std::{path::Path, time::Duration};
+use std::{path::{Path, PathBuf}, time::Duration};
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -50,6 +50,17 @@ CREATE TABLE IF NOT EXISTS provider_profiles (
 const PRODUCTION_SCHEMA: &str = include_str!("db/migration_2.sql");
 const SCHEMA_VERSION: i64 = 5;
 
+/// 供应商密钥表。
+///
+/// 不走 `SCHEMA_VERSION` 迁移：`migrate()` 在版本不匹配时会 DROP 全部表，
+/// 升级一次就等于清空用户数据。这张表用独立的 `CREATE TABLE IF NOT EXISTS` 建，
+/// 旧库打开时直接补上，已有数据不受影响。
+const SECRETS_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS provider_secrets (
+  key_ref TEXT PRIMARY KEY, secret TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+"#;
+
 pub fn open(path: &Path) -> Result<Connection, String> {
     let mut connection = Connection::open(path).map_err(|error| error.to_string())?;
     connection
@@ -59,8 +70,37 @@ pub fn open(path: &Path) -> Result<Connection, String> {
         .execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
         .map_err(|error| error.to_string())?;
     migrate(&mut connection)?;
+    // 密钥表独立于版本迁移：migrate() 会清库，不能把新表挂在版本号上。
+    connection
+        .execute_batch(SECRETS_SCHEMA)
+        .map_err(|error| error.to_string())?;
+    // 库里有 API Key 明文：只有当前用户能读。
+    // WAL 模式的附属文件（-wal / -shm）同样要收紧，否则密钥会从旁路文件泄露。
+    restrict_permissions(path);
     Ok(connection)
 }
+
+/// 把数据库及其 WAL 附属文件限制为仅当前用户可读写。
+///
+/// 失败不阻断：权限收紧是加固，不是功能前提。
+#[cfg(unix)]
+fn restrict_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let target = std::fs::Permissions::from_mode(0o600);
+    for candidate in [
+        path.to_path_buf(),
+        PathBuf::from(format!("{}-wal", path.display())),
+        PathBuf::from(format!("{}-shm", path.display())),
+    ] {
+        if let Ok(metadata) = std::fs::metadata(&candidate) {
+            let _ = std::fs::set_permissions(&candidate, target.clone());
+            let _ = metadata;
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn restrict_permissions(_path: &Path) {}
 
 fn migrate(connection: &mut Connection) -> Result<(), String> {
     let version: i64 = connection

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeDoc, edge, node } from '../graph/testFixtures';
-import { characterProfileInstruction, chapterScriptInstruction, characterSheetInstruction, inpaintInstruction, instructionFor, locationProfileInstruction, locationVariantInstruction, shotBreakdownInstruction, shotPromptInstruction, storyboardGridInstruction, variantSheetInstruction } from './templates';
+import { characterProfileInstruction, chapterScriptInstruction, characterSheetInstruction, inpaintInstruction, instructionFor, locationProfileInstruction, locationVariantInstruction, sceneCastInstruction, sceneSheetInstruction, shotBreakdownInstruction, shotPromptInstruction, variantSheetInstruction } from './templates';
 import { createNode } from './definitions';
 
 describe('业务节点提示词模板', () => {
@@ -39,11 +39,22 @@ describe('业务节点提示词模板', () => {
     expect(text).not.toContain('2×2');
   });
 
-  it('分镜九宫格按宫格数描述画格数量', () => {
-    const grid = createNode('storyboard', { x: 0, y: 0 });
-    const wide = createNode('storyboard', { x: 0, y: 0 }, { grid: '4x4' });
-    expect(storyboardGridInstruction(grid)).toContain('9 个');
-    expect(storyboardGridInstruction(wide)).toContain('16 个');
+  it('场景多机位：逐个写死机位，并禁止只拍道具特写', () => {
+    const node = createNode('coverage', { x: 0, y: 0 });
+    const text = instructionFor(node, undefined);
+    // 九个机位都要列出来，否则模型会自己发挥成一堆差不多的图。
+    expect(text).toContain('俯视全景');
+    expect(text).toContain('仰角');
+    expect(text).toContain('看得出这个空间的结构');
+    expect(text).not.toContain('特写交替');
+  });
+
+  it('时序关键帧：要求四帧连成同一个动作，并说明会被裁成四张', () => {
+    const node = createNode('continuity', { x: 0, y: 0 });
+    const text = instructionFor(node, undefined);
+    expect(text).toContain('2×2');
+    expect(text).toContain('连成同一个动作');
+    expect(text).toContain('前 3 秒');
   });
 
   it('局部重绘：约束只改蒙版区域并带上补充要求', () => {
@@ -67,6 +78,40 @@ describe('业务节点提示词模板', () => {
   it('章节改编：走文本能力，规范里带上 JSON 契约', () => {
     const doc = makeDoc([node('c', 'chapter_script', { title: '第 3 集' })], []);
     expect(instructionFor(doc.nodes.c)!).toContain('（章节改编规范）');
+  });
+
+  it('场景设定图：按版式给画面结构，并且画面里不许有人', () => {
+    const establish = sceneSheetInstruction(createNode('scene', { x: 0, y: 0 }, { state: '夜晚·雨' }));
+    expect(establish).toContain('（场景设定图规范）');
+    expect(establish).toContain('本次状态：夜晚·雨');
+    expect(establish).toContain('不要出现人物');
+    expect(establish).toContain('建立镜头');
+    const angles = sceneSheetInstruction(createNode('scene', { x: 0, y: 0 }, { layout: 'angles' }));
+    expect(angles).toContain('4 格');
+    expect(angles).toContain('同一个空间');
+    const plan = sceneSheetInstruction(createNode('scene', { x: 0, y: 0 }, { layout: 'plan' }));
+    expect(plan).toContain('俯视');
+    expect(plan).toContain('正投影');
+  });
+
+  it('场景设定图：填了地点就写明只画这个地点', () => {
+    const named = sceneSheetInstruction(createNode('scene', { x: 0, y: 0 }, { locationName: '暗房' }));
+    expect(named).toContain('本次只画这个地点：暗房');
+    // 没填地点就不写这句。
+    const blank = sceneSheetInstruction(createNode('scene', { x: 0, y: 0 }));
+    expect(blank).not.toContain('本次只画这个地点');
+  });
+
+  it('场景角色合成：把「像谁」和「在哪」两件事分开写死', () => {
+    const text = sceneCastInstruction(createNode('scene_cast', { x: 0, y: 0 }, { locationName: '暗房' }));
+    expect(text).toContain('（场景角色合成规范）');
+    expect(text).toContain('本次地点：暗房');
+    // 人归档案与角色参考图，空间归环境档案与场景参考图：两边都不能被对方改掉。
+    expect(text).toContain('角色档案里那一个角色');
+    expect(text).toContain('场景参考图');
+    // 常见的两个失败：人物被画成路人、空间被重画。
+    expect(text).toContain('不要换成别人');
+    expect(text).toContain('不要重画成另一个地方');
   });
 
   it('业务节点走图片能力', () => {

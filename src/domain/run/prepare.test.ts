@@ -124,6 +124,135 @@ describe('prepareRun', () => {
     expect(text.split('第三章 暗房').length - 1).toBe(1);
   });
 
+  it('环境拆解 → 场景设定图：按「地点」只取档案里那一个地点，并去掉原文佐证', () => {
+    const doc = makeDoc(
+      [
+        node('loc', 'location_profile', {
+          profile: '地点：暗房\n空间：地下室，只有红灯\n原文佐证：\n「她推开暗房的门。」\n\n地点：街口\n空间：便利店招牌在闪',
+        }),
+        node('sc', 'scene', { layout: 'establish', locationName: '暗房' }),
+      ],
+      [edge('e1', 'loc', 'sc', 'text', 'prompt', 'prompt')],
+    );
+    const outcome = prepareRun(doc, 'sc', deps());
+    if (!outcome.ok) throw new Error(outcome.issues.map((issue) => issue.message).join('；'));
+    expect(outcome.request.capability).toBe('image.generate');
+    const text = outcome.request.promptSnapshot.text;
+    // 只画暗房：另一个地点不进提示词。
+    expect(text).toContain('空间：地下室，只有红灯');
+    expect(text).not.toContain('街口');
+    // 原文佐证是给人核对的引文，不该进画面。
+    expect(text).not.toContain('她推开暗房的门');
+    expect(text).toContain('（场景设定图规范）');
+    expect(text).toContain('本次只画这个地点：暗房');
+    // 场景是宽画幅：默认横版，不是竖版。
+    expect(outcome.request.params.size).toBe('1536x1024');
+  });
+
+  it('环境拆解 → 场景设定图：档案里多个地点又没填「地点」时拦下，不画拼图', () => {
+    const doc = makeDoc(
+      [
+        node('loc', 'location_profile', {
+          profile: '地点：暗房\n空间：地下室，只有红灯\n\n地点：街口\n空间：便利店招牌在闪',
+        }),
+        node('sc', 'scene', {}),
+      ],
+      [edge('e1', 'loc', 'sc', 'text', 'prompt', 'prompt')],
+    );
+    const outcome = prepareRun(doc, 'sc', deps());
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.issues.map((issue) => issue.code)).toContain('SCENE_LOCATION_REQUIRED');
+  });
+
+  it('环境拆解 → 场景设定图：填了档案里没有的地点时拦下', () => {
+    const doc = makeDoc(
+      [
+        node('loc', 'location_profile', { profile: '地点：暗房\n空间：地下室，只有红灯' }),
+        node('sc', 'scene', { locationName: '天台' }),
+      ],
+      [edge('e1', 'loc', 'sc', 'text', 'prompt', 'prompt')],
+    );
+    const outcome = prepareRun(doc, 'sc', deps());
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.issues.map((issue) => issue.code)).toContain('SCENE_LOCATION_NOT_FOUND');
+  });
+
+  it('环境拆解 → 场景设定图：档案里只有一个地点时不用问，直接用那一个', () => {
+    const doc = makeDoc(
+      [
+        node('loc', 'location_profile', { profile: '地点：暗房\n空间：地下室，只有红灯\n原文佐证：\n「她推开暗房的门。」' }),
+        node('sc', 'scene', {}),
+      ],
+      [edge('e1', 'loc', 'sc', 'text', 'prompt', 'prompt')],
+    );
+    const outcome = prepareRun(doc, 'sc', deps());
+    if (!outcome.ok) throw new Error(outcome.issues.map((issue) => issue.message).join('；'));
+    const text = outcome.request.promptSnapshot.text;
+    expect(text).toContain('空间：地下室，只有红灯');
+    expect(text).not.toContain('她推开暗房的门');
+  });
+
+  it('场景角色合成：角色档案与环境档案都进提示词，规范也在', () => {
+    const doc = makeDoc(
+      [
+        node('c', 'character_profile', { profile: '角色：苏晚\n外貌：黑色短发，右眼下有疤' }),
+        node('l', 'location_profile', { profile: '地点：暗房\n空间：地下室，只有红灯' }),
+        node('s', 'scene_cast', { prompt: '她推开门，站在红灯下' }),
+      ],
+      [
+        edge('e1', 'c', 's', 'text', 'characterProfile', 'prompt'),
+        edge('e2', 'l', 's', 'text', 'locationProfile', 'prompt'),
+      ],
+    );
+    const outcome = prepareRun(doc, 's', deps());
+    if (!outcome.ok) throw new Error(outcome.issues.map((issue) => issue.message).join('；'));
+    expect(outcome.request.capability).toBe('image.generate');
+    const text = outcome.request.promptSnapshot.text;
+    expect(text).toContain('黑色短发，右眼下有疤');
+    expect(text).toContain('地下室，只有红灯');
+    expect(text).toContain('（场景角色合成规范）');
+  });
+
+  it('场景角色合成：环境档案里有多个地点时得先指认地点，不画拼图', () => {
+    const doc = makeDoc(
+      [
+        node('l', 'location_profile', { profile: '地点：暗房\n空间：地下室，只有红灯\n\n地点：街口\n空间：便利店招牌在闪' }),
+        node('s', 'scene_cast', { prompt: '她推开门' }),
+      ],
+      [edge('e1', 'l', 's', 'text', 'locationProfile', 'prompt')],
+    );
+    const outcome = prepareRun(doc, 's', deps());
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.issues.map((issue) => issue.code)).toContain('SCENE_LOCATION_REQUIRED');
+  });
+
+  it('场景角色合成：连了参考图按图生图跑，角色参考图排在场景参考图前面', () => {
+    const doc = makeDoc(
+      [
+        node('cr', 'character', { prompt: '短发女侦探' }),
+        node('cs', 'scene', { prompt: '地下室' }),
+        node('s', 'scene_cast', { prompt: '她站在灯下' }),
+      ],
+      [
+        // 故意先连场景参考图：顺序按端口定义排，不按连线先后。
+        edge('e1', 'cs', 's', 'image', 'sceneRefs', 'reference_image'),
+        edge('e2', 'cr', 's', 'image', 'characterRefs', 'reference_image'),
+      ],
+    );
+    const outcome = prepareRun(doc, 's', deps({
+      runs: [succeededRun('cr', 'asset_char'), succeededRun('cs', 'asset_scene')],
+      assets: {
+        asset_char: assetRef('asset_char', 'image', 'image/png'),
+        asset_scene: assetRef('asset_scene', 'image', 'image/png'),
+      },
+    }));
+    if (!outcome.ok) throw new Error(outcome.issues.map((issue) => issue.message).join('；'));
+    expect(outcome.request.capability).toBe('image.edit');
+    expect(outcome.request.inputs.map((item) => item.assetId)).toEqual(['asset_char', 'asset_scene']);
+    // 输入清单与素材顺序一致：跑完的记录里也是「角色在前、场景在后」。
+    expect(outcome.request.inputAssetIds).toEqual(['asset_char', 'asset_scene']);
+  });
+
   it('引用 {{text}} 时上游原文不会被追加两遍', () => {
     // 上游从「提示词」端口接进来时，prompt 与 text 是同一份内容。
     // 模板里写了 {{text}} 就不能再自动追加 {{prompt}}，否则原文会重复两遍。

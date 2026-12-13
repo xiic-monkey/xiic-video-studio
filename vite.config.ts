@@ -12,6 +12,9 @@ export default defineConfig({
     // 需要渲染组件的测试文件用文件头 `// @vitest-environment jsdom` 单独声明。
     environment: 'node',
     include: ['src/**/*.test.{ts,tsx}'],
+    // 一次性诊断脚本放在 src/__audit__ 下：它们是脚本不是测试套件，
+    // 被 include 收进来会让 vitest 报「找不到测试」。
+    exclude: ['src/__audit__/**', 'node_modules/**', 'dist/**'],
     restoreMocks: true,
   },
 });

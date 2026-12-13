@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { FileAudio, FileText, Film, Image as ImageIcon, Search, Upload, X } from 'lucide-react';
-import { assetThumbUrl, deleteProjectAsset, destroyAsset, importMedia } from '../services/tauri';
+import { assetThumbUrl, assetUsage, deleteProjectAsset, destroyAsset, importMedia, type AssetUsage } from '../services/tauri';
 import { createNode, getNodeDefinition, sourceNodeType } from '../domain/nodes/definitions';
+import { placeNewNode } from '../domain/graph/placement';
+import { measuredSizes } from '../canvas/mapping';
 import { useBoardStore } from '../stores/boardStore';
 import { useAssetStore } from '../stores/assetStore';
+import { useAssetLibraryStore } from '../stores/assetLibraryStore';
 import { confirmAction } from '../ui/confirmStore';
 import type { AssetRef, BoardDoc } from '../domain/types';
 
@@ -56,6 +59,19 @@ function nodeTypeOf(asset: AssetRef, board: BoardDoc | null): string {
 }
 
 /**
+ * 引用情况的一句话说明。
+ *
+ * 用户最关心的是「我删了会不会弄坏节点」：
+ * 画布上有人在用就是不能删的信号，只是历史记录里还留着就只是历史。
+ */
+function usageLabel(usage?: AssetUsage): string {
+  if (!usage) return '正在读取引用情况…';
+  if (usage.boardReferences > 0) return `画布上有 ${usage.boardReferences} 处在用它`;
+  if (usage.references > 0) return '没有节点在用，历史运行记录里还留着它';
+  return '没有被引用';
+}
+
+/**
  * 资产库：生成出来与导入的素材按类型集中管理。
  *
  * 数据来自 assetStore，左栏入口的计数与这里的网格是同一份数据。
@@ -67,6 +83,7 @@ export function AssetLibrary({ projectId, onClose }: AssetLibraryProps) {
   const refresh = useAssetStore((state) => state.refresh);
   const removeLocal = useAssetStore((state) => state.remove);
   const board = useBoardStore((state) => state.board);
+  const focusAssetId = useAssetLibraryStore((state) => state.focusAssetId);
   const [kind, setKind] = useState('');
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(PAGE_SIZE);
@@ -75,11 +92,19 @@ export function AssetLibrary({ projectId, onClose }: AssetLibraryProps) {
   const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
   const [importing, setImporting] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string }>();
+  const [usage, setUsage] = useState<AssetUsage>();
 
   // 组件被单独使用（不是走左栏入口）时也要能自己把数据拉起来。
   useEffect(() => {
     if (projectId && storedProjectId !== projectId) void load(projectId);
   }, [projectId, storedProjectId, load]);
+
+  // 抽屉每次打开都重新拉一遍：生成产物是实时发生的，
+  // 只在切项目时加载的话，跑完一轮素材还是老样子。
+  useEffect(() => {
+    if (!projectId) return;
+    void refresh();
+  }, [projectId, refresh]);
 
   async function importFiles() {
     if (!projectId || importing) return;
@@ -149,19 +174,47 @@ export function AssetLibrary({ projectId, onClose }: AssetLibraryProps) {
       if (alive) setThumbnails((items) => ({ ...items, ...Object.fromEntries(entries) }));
     }).catch(() => undefined);
     return () => { alive = false; };
-  }, [visible, thumbnails]);
+  }, [visible, thumbnails, projectId]);
 
   const selected = assets.find((item) => item.id === selectedId);
   // 素材节点分三种：图片 / 视频 / 音频。文本与数据没有对应节点。
   const selectedKind = selected && (selected.kind === 'image' || selected.kind === 'video' || selected.kind === 'audio')
     ? selected.kind
     : undefined;
+
+  // 引用情况随选中项变化：决定「彻底删除文件」能不能做、要不要提醒用户。
+  useEffect(() => {
+    if (!selectedId || !projectId) {
+      setUsage(undefined);
+      return;
+    }
+    let alive = true;
+    void assetUsage(projectId, selectedId)
+      .then((value) => { if (alive) setUsage(value); })
+      .catch(() => { if (alive) setUsage(undefined); });
+    return () => { alive = false; };
+  }, [selectedId, projectId]);
+
+  // 节点右键「在资产库中查看」：定位到那一条并选中。
+  useEffect(() => {
+    if (!focusAssetId) return;
+    const index = assets.findIndex((item) => item.id === focusAssetId);
+    if (index < 0) return;
+    setSelectedId(focusAssetId);
+    setKind('');
+    setQuery('');
+    // 目标可能还在「显示更多」之外：把上限提到它前面，否则选中了却看不见。
+    setLimit((value) => Math.max(value, index + 1));
+  }, [focusAssetId, assets]);
+
   function addSelectedToCanvas() {
     if (!selected || !selectedKind) return;
     const boardState = useBoardStore.getState();
     const board = boardState.board;
     if (!board) return;
-    const sourceNode = createNode(sourceNodeType(selectedKind), { x: 120, y: 120 }, {
+    // 原来固定落在 {120,120}，加几个素材就全压在一处。
+    // 现在追加到画板内容右侧：用户不一定看得见画布，落在自己能看到的地方更重要。
+    const sourceNode = createNode(sourceNodeType(selectedKind), placeNewNode({ doc: board, sizes: measuredSizes() }), {
       assetId: selected.id,
       kind: selectedKind,
       displayName: selected.provenance.displayName ?? selected.id,
@@ -171,42 +224,55 @@ export function AssetLibrary({ projectId, onClose }: AssetLibraryProps) {
     boardState.notify('已添加到画布', 'success');
   }
 
+  /**
+   * 从资产库移除：只是把这条从库里摘掉。
+   *
+   * 素材本体（磁盘文件）与节点、运行记录都不动：节点照旧能用它，
+   * 之后还能从节点右键「保存到资产库」收回来。所以这一步永远允许。
+   */
   async function removeSelected() {
     if (!selected || !projectId) return;
     const confirmed = await confirmAction({
-      title: '移除素材',
-      message: `确定从项目中移除「${selected.provenance.displayName ?? selected.id}」？`,
-      detail: '素材文件仍保留在磁盘上，重新导入即可使用。',
-      tone: 'danger',
-      confirmText: '移除',
+      title: '从资产库移除',
+      message: `确定从资产库移除「${selected.provenance.displayName ?? selected.id}」？`,
+      detail: '只是从库里摘掉这一条：节点和历史运行记录仍可继续使用它，磁盘文件也保留。之后可以从节点右键「保存到资产库」收回来。',
+      tone: 'default',
+      confirmText: '从资产库移除',
     });
     if (!confirmed) return;
     try {
       await deleteProjectAsset(projectId, selected.id);
       removeLocal(selected.id);
       setSelectedId(undefined);
-      setMessage({ ok: true, text: '素材已从项目中移除' });
+      setUsage(undefined);
+      setMessage({ ok: true, text: '已从资产库移除，节点不受影响' });
     } catch (error) {
       setMessage({ ok: false, text: error instanceof Error ? error.message : String(error) });
     }
   }
 
-  /** 彻底删除：清掉磁盘文件与所有关联；被引用时后端会拒绝。 */
+  /**
+   * 彻底删除文件：清掉磁盘文件与所有关联。
+   *
+   * 和「从资产库移除」是两回事：这个动作会动磁盘，被画布或运行记录引用时
+   * 后端直接拒绝——所以只在用户明确要删文件时才走这条。
+   */
   async function destroySelected() {
     if (!selected || !projectId) return;
     const confirmed = await confirmAction({
-      title: '彻底删除素材',
-      message: `永久删除「${selected.provenance.displayName ?? selected.id}」？`,
-      detail: '将删除磁盘上的素材文件与全部关联，此操作不可恢复。被画布或运行记录引用时会拒绝删除。',
+      title: '彻底删除文件',
+      message: `永久删除「${selected.provenance.displayName ?? selected.id}」的文件？`,
+      detail: '会删除磁盘上的素材文件与素材记录，节点和历史运行记录会失去它，此操作不可恢复。被画布、运行记录引用或被别的项目共用时会拒绝删除——那种情况请改用「从资产库移除」。',
       tone: 'danger',
-      confirmText: '彻底删除',
+      confirmText: '彻底删除文件',
     });
     if (!confirmed) return;
     try {
       await destroyAsset(projectId, selected.id);
       removeLocal(selected.id);
       setSelectedId(undefined);
-      setMessage({ ok: true, text: '素材已彻底删除' });
+      setUsage(undefined);
+      setMessage({ ok: true, text: '素材文件已彻底删除' });
     } catch (error) {
       setMessage({ ok: false, text: error instanceof Error ? error.message : String(error) });
     }
@@ -255,6 +321,9 @@ export function AssetLibrary({ projectId, onClose }: AssetLibraryProps) {
       <button type="button" className="studio-button secondary" disabled={!projectId || importing} onClick={() => void importFiles()}>
         <Upload size={14} /> {importing ? '正在导入…' : '导入本地素材'}
       </button>
+      <p className="asset-library-note">
+        生成过的产物会自动进入这里。移除只影响这条收录，节点照旧能用；也可在节点右键「保存到资产库」收回。
+      </p>
       <label className="asset-search-wrap">
         <Search size={12} />
         <input
@@ -320,13 +389,17 @@ export function AssetLibrary({ projectId, onClose }: AssetLibraryProps) {
           {selected.width && selected.height && <span>{selected.width}×{selected.height}</span>}
           {typeof selected.provenance?.model === 'string' && <span>模型：{selected.provenance.model}</span>}
           {typeof selected.provenance?.nodeId === 'string' && <span>节点：{selected.provenance.nodeId.slice(-8)}</span>}
+          <span className="asset-usage">{usageLabel(usage)}</span>
           <div className="asset-detail-actions">
             {selectedKind && (
               <button type="button" className="studio-button secondary" onClick={addSelectedToCanvas}>添加到画布</button>
             )}
-            <button type="button" className="studio-button danger" onClick={() => void destroySelected()}>彻底删除</button>
-            <button type="button" className="studio-button danger" onClick={() => void removeSelected()}>移除</button>
+            <button type="button" className="studio-button secondary" onClick={() => void removeSelected()}>从资产库移除</button>
+            <button type="button" className="studio-button danger" onClick={() => void destroySelected()}>彻底删除文件</button>
           </div>
+          <p className="asset-detail-hint">
+            「从资产库移除」只摘掉这一条收录：节点照旧能用它，文件也留着，之后可从节点右键「保存到资产库」收回。
+          </p>
         </div>
       )}
     </section>

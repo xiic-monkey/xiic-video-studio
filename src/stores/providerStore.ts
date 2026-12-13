@@ -75,7 +75,7 @@ interface ProviderState {
   addProvider(templateId: string): Promise<ProviderProfile | undefined>;
   /** 新增一家自定义供应商：自建网关 / 中转站 / 本地推理服务。 */
   addCustomProvider(input: CustomProviderInput): Promise<ProviderProfile | undefined>;
-  /** 删掉一家供应商（连同钥匙串里的密钥）。 */
+  /** 删掉一家供应商（连同数据库里的密钥）。 */
   removeProvider(profileId: string): Promise<void>;
   saveKey(providerId: string, apiKey: string): Promise<void>;
   saveKeyById(providerId: string, keyId: string, apiKey: string): Promise<void>;

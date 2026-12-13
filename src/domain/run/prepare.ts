@@ -1,25 +1,22 @@
 import { computeCacheKey, latestSucceededRun, selectedAssetOf } from '../graph/cacheKey';
 import { resolveInlineText, resolveNodeOutput } from '../graph/output';
-import { getNodeDefinition } from '../nodes/definitions';
+import { getNodeDefinition, videoModeLabel } from '../nodes/definitions';
+import { locationBlocks } from '../nodes/locationProfile';
 import { isMaskNode, maskAssetIdOf } from '../nodes/mask';
 import { scriptTextForPort } from '../nodes/scriptContent';
 import { instructionFor } from '../nodes/templates';
 import type { Issue, NodeContext } from '../nodes/types';
 import { capabilityOf, estimateCost } from '../providers/capabilities';
 import { catalogParamOptions } from '../providers/catalog';
-import { compilePrompt } from '../prompts/compile';
+import { composeParts, compileParts, composedNegative } from '../prompts/compose';
 import { validateBoard } from '../graph/validate';
 import { buildCacheContext, nodeParams, resolveModel, runCapability, tierOf, DRAFT_RESOLUTION, FINAL_FROM_DRAFT_RESOLUTIONS, latestDraftTaskId } from './runtime';
 import type {
-  AssetRef, BoardDoc, BoardEdge, CostEstimate, DataType, ModelCapability, PromptSnapshot,
+  AssetRef, BoardDoc, BoardEdge, BoardNode, CostEstimate, DataType, ModelCapability, PromptSnapshot,
   ProviderProfile, RunRecord, StudioProject,
 } from '../types';
 
 const error = (code: string, message: string): Issue => ({ code, message, severity: 'error' });
-
-const MODE_LABEL: Record<string, string> = {
-  t2v: '文生视频', firstLast: '首尾帧', reference: '全能参考',
-};
 
 export interface RunRequestDraft {
   schemaVersion: 1;
@@ -118,6 +115,21 @@ function inboundAssets(doc: BoardDoc, nodeId: string, runs: RunRecord[], assets:
       extractByPort: source?.type === 'script',
     });
   }
+  // 输入按「端口定义顺序 → 连线时间」排。
+  //
+  // 之前是按边的存储顺序，也就是「谁先被连上谁在前」——同一份画布换个打开顺序
+  // 就可能换一种顺序。多参考图的节点（场景角色合成有角色参考图与场景参考图）
+  // 更依赖这个顺序：模型看到的参考图顺序一变，出来的画面就变。
+  // 端口顺序是节点定义里写死的，所以它才是稳定的那个。
+  const rank = new Map<string, number>();
+  def?.inputs.forEach((port, index) => rank.set(port.key, index));
+  items.sort((left, right) => {
+    const leftRank = rank.get(left.edge.targetPort) ?? Number.MAX_SAFE_INTEGER;
+    const rightRank = rank.get(right.edge.targetPort) ?? Number.MAX_SAFE_INTEGER;
+    return leftRank - rightRank
+      || left.edge.createdAt.localeCompare(right.edge.createdAt)
+      || left.edge.id.localeCompare(right.edge.id);
+  });
   return items;
 }
 
@@ -158,6 +170,52 @@ function referenceOverflow(
   return undefined;
 }
 
+/**
+ * 按「地点」收窄上游环境档案的节点。
+ *
+ * 场景设定图与场景角色合成都只画一个地方：环境档案是一批地点拼起来的文本，
+ * 整段喂给出图模型会把几个地方揉成一张怪图，所以按节点上填的地点名只取那一段
+ * （并且丢掉「原文佐证」：那是给人核对的引文）。
+ */
+const LOCATION_NARROWED_NODES = new Set(['scene', 'scene_cast']);
+
+/**
+ * 收窄上游的环境档案。
+ *
+ * 返回 text 是收窄后的内容；返回 issue 是这条链现在跑不通。
+ */
+function narrowSceneLocation(
+  source: BoardNode | undefined,
+  node: BoardNode,
+  text: string,
+): { text?: string; issue?: Issue } {
+  if (!LOCATION_NARROWED_NODES.has(node.type) || source?.type !== 'location_profile') return {};
+  const blocks = locationBlocks(text);
+  // 档案不是「地点：X」开头的结构化文本（手写的那种）：原样传，不猜。
+  if (!blocks.length) return {};
+  const wanted = String(node.data.locationName ?? '').trim();
+  if (!wanted) {
+    // 只有一个地点时不用问；有多个就必须让用户指认，否则画出来是几个地方的拼图。
+    if (blocks.length === 1) return { text: blocks[0].text };
+    return {
+      issue: error(
+        'SCENE_LOCATION_REQUIRED',
+        `环境档案里有 ${blocks.length} 个地点（${blocks.map((block) => block.name).join('、')}），请先在这个节点上填写「地点」`,
+      ),
+    };
+  }
+  const block = blocks.find((item) => item.name === wanted);
+  if (!block) {
+    return {
+      issue: error(
+        'SCENE_LOCATION_NOT_FOUND',
+        `环境档案里没有「${wanted}」这个地点（现有：${blocks.map((item) => item.name).join('、')}）`,
+      ),
+    };
+  }
+  return { text: block.text };
+}
+
 export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps, options: PrepareOptions = {}): PrepareOutcome {
   const node = doc.nodes[nodeId];
   if (!node) return { ok: false, issues: [error('GRAPH_UNKNOWN_NODE', '节点不存在，无法运行')] };
@@ -190,7 +248,14 @@ export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps, opt
       // 剧本节点这类内联源直接用节点里的文字；其余文本来自上游运行产物。
       const inline = item.inlineText?.trim() ? item.inlineText : undefined;
       const assetText = deps.texts[item.assetId ?? ''] ?? '';
-      const raw = inline ?? (item.extractByPort ? scriptTextForPort(assetText, item.edge.sourcePort) : assetText);
+      let raw = inline ?? (item.extractByPort ? scriptTextForPort(assetText, item.edge.sourcePort) : assetText);
+      // 场景设定图只画一个地点：从环境档案里挑出那一个地点的段落。
+      const narrowed = narrowSceneLocation(doc.nodes[item.edge.source], node, raw);
+      if (narrowed.issue) {
+        issues.push(narrowed.issue);
+        continue;
+      }
+      if (narrowed.text !== undefined) raw = narrowed.text;
       const value = raw.trim();
       if (!value) {
         // 上游文本读取失败或为空：花钱前拦住，并且不把这条变量写进 prompt。
@@ -259,12 +324,19 @@ export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps, opt
   }
 
   const instruction = instructionFor(node, doc);
-  const finalTemplate = instruction ? `${template}\n\n${instruction}` : template;
+  const styleGuide = deps.project?.styleGuide;
+  const parts = composeParts({
+    template,
+    instruction,
+    node,
+    styleGuide,
+    capability,
+  });
 
-  const snapshot = compilePrompt(finalTemplate, {
+  const snapshot = compileParts(parts, {
     variables,
-    styleGuide: deps.project?.styleGuide,
-    negative: String(node.data.negative ?? ''),
+    styleGuide,
+    negative: composedNegative(node, styleGuide),
     lockedText: node.data.promptLocked ? String(node.data.promptOverride ?? '') : undefined,
   });
 
@@ -300,7 +372,7 @@ export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps, opt
   if (capability === 'video.generate') {
     const mode = String(params.mode ?? 't2v');
     if (limit?.modes && !limit.modes.includes(mode)) {
-      issues.push(error('PARAM_MODE_UNSUPPORTED', `${resolved.modelName} 不支持${MODE_LABEL[mode] ?? mode}模式`));
+      issues.push(error('PARAM_MODE_UNSUPPORTED', `${resolved.modelName} 不支持${videoModeLabel(mode)}模式`));
     }
     // 首尾帧与参考图互斥：后端会直接报错，这里提前拦下来。
     const referenceBlocked = mode === 'firstLast' || Boolean(limit?.modes && !limit.modes.includes('reference'));

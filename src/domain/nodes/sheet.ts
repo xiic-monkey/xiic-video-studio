@@ -2,7 +2,7 @@ import type { BoardDoc, BoardNode } from '../types';
 
 /** 可以拆帧的节点类型（输出是「一张多格图」）。 */
 export const SPLITTABLE_NODES = new Set([
-  'character', 'storyboard', 'expression', 'turnaround', 'coverage',
+  'character', 'expression', 'turnaround', 'coverage', 'continuity',
 ]);
 
 /**
@@ -78,10 +78,12 @@ export function splitLayoutFor(node: BoardNode): string | undefined {
   switch (node.type) {
     case 'character':
       return String(node.data.layout ?? 'landscape');
-    case 'storyboard':
     case 'expression':
     case 'coverage':
       return String(node.data.grid ?? '3x3');
+    // 关键帧固定 2×2：跑完自动裁成 4 张独立图。
+    case 'continuity':
+      return '2x2';
     case 'turnaround':
       return `strip:${Math.max(2, Math.min(24, Number(node.data.steps ?? 8)))}`;
     default:

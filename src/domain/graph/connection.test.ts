@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { edge, makeDoc, node } from './testFixtures';
-import { validateConnection } from './validate';
+import { edge, makeDoc, node, videoNode } from './testFixtures';
+import { applyGraphCommand } from './commands';
+import { decideConnection, planModeSwitch } from './connection';
+import { validateBoard, validateConnection } from './validate';
 
 /**
  * 断言某条问题存在，且严重级别是 error。
@@ -91,5 +93,136 @@ describe('端口兼容矩阵', () => {
     // 图片接不进文本端口。
     const withImage = makeDoc([node('p', 'image_source', { assetId: 'a1' }), node('t', 'text')], []);
     expectError(validateConnection(withImage, 'p', 'image', 't', 'context'), 'GRAPH_TYPE_MISMATCH');
+  });
+});
+
+/**
+ * 视频节点的素材端口随模式整体切换，所以「能不能连」有两层：
+ * 类型对不对（校验层），以及当前模式收不收这个端口（模式层）。
+ * 这里盯住第二层：它曾经让「出图节点 → 视频参考图」永远接不上，
+ * 而用户看到的只是一句「当前节点模式不接受这个端口」。
+ */
+describe('连线决策：模式挡住了怎么办', () => {
+  it('出图节点接进参考图端口：切到全能参考再连', () => {
+    const doc = makeDoc([node('img', 'image'), videoNode('v', { mode: 't2v' })], []);
+    const decision = decideConnection(doc, 'img', 'image', 'v', 'references');
+    expect(decision).toEqual(expect.objectContaining({ action: 'switchMode', mode: 'reference' }));
+    expect(decision.action === 'switchMode' && decision.message).toContain('全能参考');
+  });
+
+  it('已经是全能参考模式：直接连', () => {
+    const doc = makeDoc([node('img', 'image'), videoNode('v', { mode: 'reference' })], []);
+    expect(decideConnection(doc, 'img', 'image', 'v', 'references').action).toBe('connect');
+  });
+
+  it('首尾帧端口：切到首尾帧模式再连', () => {
+    const doc = makeDoc([node('img', 'image'), videoNode('v', { mode: 't2v' })], []);
+    const decision = decideConnection(doc, 'img', 'image', 'v', 'start');
+    expect(decision).toEqual(expect.objectContaining({ action: 'switchMode', mode: 'firstLast' }));
+  });
+
+  it('提示词端口三个模式都收，不涉及切换', () => {
+    const doc = makeDoc([node('t', 'text'), videoNode('v', { mode: 't2v' })], []);
+    expect(decideConnection(doc, 't', 'text', 'v', 'prompt').action).toBe('connect');
+  });
+
+  it('类型不对的线不靠切模式解决：照旧拒绝', () => {
+    const doc = makeDoc([node('a', 'audio'), videoNode('v', { mode: 't2v' })], []);
+    const decision = decideConnection(doc, 'a', 'audio', 'v', 'references');
+    expect(decision.action).toBe('reject');
+    expect(decision.action === 'reject' && decision.message).toContain('不能连接');
+  });
+
+  it('切换会断掉已有连线时不动手，并把该怎么做说清楚', () => {
+    const doc = makeDoc(
+      [node('img', 'image'), node('frame', 'image'), videoNode('v', { mode: 'firstLast' })],
+      [edge('e1', 'frame', 'v', 'image', 'start', 'first_frame')],
+    );
+    const decision = decideConnection(doc, 'img', 'image', 'v', 'references');
+    expect(decision.action).toBe('reject');
+    const message = decision.action === 'reject' ? decision.message : '';
+    expect(message).toContain('首尾帧');
+    expect(message).toContain('全能参考');
+  });
+
+  it('不是视频节点就没有模式可言', () => {
+    const doc = makeDoc([node('img', 'image'), node('i', 'image')], []);
+    expect(planModeSwitch(doc, 'i', 'references')).toBeUndefined();
+    expect(decideConnection(doc, 'img', 'image', 'i', 'references').action).toBe('connect');
+  });
+
+  it('模型不支持目标模式时，不把节点推进跑不了的状态', () => {
+    // magi-2-text-to-video 只收文生视频：切到全能参考后这个节点永远跑不了，
+    // 与其留到运行那步才报 PARAM_MODE_UNSUPPORTED，不如现在就说明白。
+    const doc = makeDoc(
+      [node('img', 'image'), videoNode('v', { mode: 't2v', model: 'magi-2-text-to-video' })],
+      [],
+    );
+    const decision = decideConnection(doc, 'img', 'image', 'v', 'references');
+    expect(decision.action).toBe('reject');
+    expect(decision.action === 'reject' && decision.message).toContain('不支持全能参考模式');
+  });
+
+  it('模型支持该模式时照常切，模型留空走自动路由也不拦', () => {
+    const supported = makeDoc(
+      [node('img', 'image'), videoNode('v', { mode: 't2v', model: 'doubao-seedance-2-5-260628' })],
+      [],
+    );
+    expect(decideConnection(supported, 'img', 'image', 'v', 'references').action).toBe('switchMode');
+
+    // 没选模型：自动路由会挑谁不知道，不拦。
+    const auto = makeDoc([node('img', 'image'), videoNode('v', { mode: 't2v' })], []);
+    expect(decideConnection(auto, 'img', 'image', 'v', 'references').action).toBe('switchMode');
+  });
+
+  it('切完模式再连线：这条边画布自己也认，节点能跑', () => {
+    // 这是整条链的落点：出图节点 → 视频参考图，
+    // 落库之后不能再冒出「模式冲突」这种自相矛盾的问题。
+    const doc = makeDoc([node('scene', 'scene', { prompt: '暗房' }), videoNode('v', { mode: 't2v' })], []);
+    const decision = decideConnection(doc, 'scene', 'image', 'v', 'references');
+    expect(decision.action).toBe('switchMode');
+    if (decision.action !== 'switchMode') return;
+    const next = applyGraphCommand(doc, {
+      type: 'connectWithMode',
+      targetId: 'v',
+      mode: decision.mode,
+      // 走到生产的边：角色由 decideConnection 从端口推出，不在测试里手写。
+      edge: decision.edge,
+    });
+    expect(next.nodes.v.data.mode).toBe('reference');
+    expect(Object.values(next.edges)).toHaveLength(1);
+    const issues = validateBoard(next, { providers: [] });
+    expect(issues.filter((issue) => issue.severity === 'error')).toEqual([]);
+  });
+});
+
+describe('切换视频模式', () => {
+  it('新模式不收的连线会被断掉', () => {
+    const doc = makeDoc(
+      [node('img', 'image'), videoNode('v', { mode: 'firstLast' })],
+      [edge('e1', 'img', 'v', 'image', 'start', 'first_frame')],
+    );
+    const next = applyGraphCommand(doc, { type: 'setVideoMode', nodeId: 'v', mode: 'reference' });
+    expect(next.nodes.v.data.mode).toBe('reference');
+    expect(next.edges.e1).toBeUndefined();
+  });
+
+  it('提示词连线在三种模式间都留着', () => {
+    const doc = makeDoc(
+      [node('t', 'text'), videoNode('v', { mode: 't2v' })],
+      [edge('e1', 't', 'v', 'text', 'prompt', 'prompt')],
+    );
+    const next = applyGraphCommand(doc, { type: 'setVideoMode', nodeId: 'v', mode: 'reference' });
+    expect(next.edges.e1).toBeTruthy();
+  });
+
+  it('模式计划里会列出切换要断掉的线', () => {
+    const doc = makeDoc(
+      [node('img', 'image'), videoNode('v', { mode: 'firstLast' })],
+      [edge('e1', 'img', 'v', 'image', 'start', 'first_frame')],
+    );
+    const plan = planModeSwitch(doc, 'v', 'references');
+    expect(plan?.mode).toBe('reference');
+    expect(plan?.dropped.map((item) => item.id)).toEqual(['e1']);
   });
 });

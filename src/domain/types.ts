@@ -172,6 +172,15 @@ export interface StyleGuide {
   constraints: string;
   negative: string;
   version: number;
+  /**
+   * 选中的项目级风格包 id。
+   *
+   * 它是「这套风格是用户主动选的」的标记：
+   * 只有带着这个标记的风格才会自动注入每个节点的提示词。
+   * 旧项目导入进来的 styleGuide 没有这个标记，注入会让它们的提示词凭空多一段、
+   * 结果被判过期、重新生成要花钱 —— 所以不注入，维持原样。
+   */
+  presetId?: string;
 }
 
 export interface PriceRule {
@@ -232,16 +241,16 @@ export interface ParamDef {
   help?: string;
 }
 
-/** 供应商下的一个 API Key。密钥明文只在系统钥匙串，profile 里只存引用。 */
+/** 供应商下的一个 API Key。密钥明文只在本机数据库，profile 里只存引用。 */
 export interface ProviderKey {
   id: string;
   label: string;
-  /** 钥匙串账户名：provider/{providerId}/key/{keyId} */
+  /** 密钥引用名：provider/{providerId}/key/{keyId} */
   keyRef: string;
   enabled: boolean;
   status: 'active' | 'cooling' | 'invalid';
   cooldownUntil?: string;
-  /** 由后端注入：钥匙串里是否真的有这个密钥。 */
+  /** 由后端注入：数据库里是否真的有这个密钥。 */
   hasSecret?: boolean;
 }
 

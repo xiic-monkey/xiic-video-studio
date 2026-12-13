@@ -164,4 +164,20 @@ describe('火山方舟接入', () => {
     // 同步接口：不建异步任务行。
     expect(capability?.async).toBe(false);
   });
+
+  it('接入即挂上 Seedance 各档模型，协议都走 seedance-video', () => {
+    const template = providerTemplates().find((item) => item.id === 'volcengine-ark')!;
+    const created = profileFromTemplate(template, []);
+    for (const id of [
+      'doubao-seedance-2-5-260628',
+      'doubao-seedance-2-5-flash-261115',
+      'doubao-seedance-2-0-260128',
+      'doubao-seedance-2-0-fast-260128',
+      'doubao-seedance-2-0-mini-260615',
+    ]) {
+      const binding = created.models.find((model) => model.id === id);
+      expect(binding, id).toBeTruthy();
+      expect(binding?.protocols?.['video.generate'], id).toBe('seedance-video');
+    }
+  });
 });

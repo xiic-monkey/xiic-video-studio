@@ -1,38 +1,35 @@
-import type { GraphCommand } from '../domain/graph/commands';
 import { compilePrompt } from '../domain/prompts/compile';
+import { composeParts, compileParts, composedNegative } from '../domain/prompts/compose';
+import { instructionFor } from '../domain/nodes/templates';
 import { effectiveCapability } from '../domain/providers/routing';
 import { isProviderConnected } from '../domain/providers/providerCatalog';
 import type { BoardDoc, BoardNode, PromptSnapshot, ProviderProfile, StyleGuide } from '../domain/types';
 
-export type CandidateKind = 'image' | 'video' | 'audio' | 'text';
-export type VideoMode = 't2v' | 'firstLast' | 'reference';
-
-const PORTS_BY_MODE: Record<VideoMode, string[]> = {
-  t2v: ['prompt'],
-  firstLast: ['prompt', 'start', 'end'],
-  reference: ['prompt', 'references', 'referenceVideo', 'referenceAudio'],
-};
-
-export function promptPreview(node: BoardNode, styleGuide?: StyleGuide): PromptSnapshot {
+/**
+ * 提示词预览。
+ *
+ * 拼法与运行时完全一致（composeParts）：正文、项目风格、节点槽位、节点规范，
+ * 四段都在预览里，否则用户看到的和真正发出去的不是一回事。
+ *
+ * capability 要传：图片与视频对同一风格的写法不同，预览不传就看不到视频那版，
+ * 用户按预览调的东西和实际发出去的仍然不一样。
+ */
+export function promptPreview(
+  node: BoardNode,
+  styleGuide?: StyleGuide,
+  doc?: BoardDoc,
+  capability?: string,
+): PromptSnapshot {
   const template = String(node.data.prompt ?? node.data.text ?? '');
   const lockedText = node.data.promptLocked ? String(node.data.promptOverride ?? '') : undefined;
-  return compilePrompt(template, { variables: {}, styleGuide, lockedText });
-}
-
-export function pruneCommandsForMode(doc: BoardDoc, nodeId: string, mode: VideoMode): GraphCommand[] {
-  const keep = new Set(PORTS_BY_MODE[mode]);
-  const commands: GraphCommand[] = Object.values(doc.edges)
-    .filter((edge) => edge.target === nodeId && !keep.has(edge.targetPort))
-    .map((edge) => ({ type: 'disconnect' as const, edgeId: edge.id }));
-  commands.push({ type: 'setNodeData', nodeId, patch: { mode } });
-  return commands;
-}
-
-export function candidateKind(nodeType: string): CandidateKind {
-  if (nodeType === 'video' || nodeType === 'upscale' || nodeType === 'dub') return 'video';
-  if (nodeType === 'audio') return 'audio';
-  if (nodeType === 'text' || nodeType === 'script' || nodeType === 'chapter_script' || nodeType === 'character_profile' || nodeType === 'location_profile' || nodeType === 'location_variant' || nodeType === 'shot_breakdown' || nodeType === 'shot_prompt') return 'text';
-  return 'image';
+  const parts = composeParts({
+    template,
+    instruction: instructionFor(node, doc),
+    node,
+    styleGuide,
+    capability,
+  });
+  return compileParts(parts, { variables: {}, styleGuide, lockedText, negative: composedNegative(node, styleGuide) });
 }
 
 const CAPABILITY_LABEL: Record<string, string> = {

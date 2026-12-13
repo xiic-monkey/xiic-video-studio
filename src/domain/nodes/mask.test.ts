@@ -6,7 +6,7 @@ import { isMaskNode, maskAssetIdOf, maskPaintedRatio, sourceAssetIdOf } from './
 describe('mask helpers', () => {
   it('recognizes only the inpaint node', () => {
     expect(isMaskNode(node('i', 'inpaint'))).toBe(true);
-    expect(isMaskNode(node('r', 'redraw'))).toBe(false);
+    expect(isMaskNode(node('r', 'image'))).toBe(false);
     expect(isMaskNode(undefined)).toBe(false);
   });
 

@@ -367,7 +367,7 @@ export function ProviderForm({ profile }: { profile: ProviderProfile }) {
     const confirmed = await confirmAction({
       title: '删除 API Key',
       message: `确定删除「${label}」？`,
-      detail: '密钥会从系统钥匙串中移除，需要重新填写才能使用。此操作不可撤销。',
+      detail: '密钥会从本机数据库中移除，需要重新填写才能使用。此操作不可撤销。',
       tone: 'danger',
       confirmText: '删除 Key',
     });
@@ -384,7 +384,7 @@ export function ProviderForm({ profile }: { profile: ProviderProfile }) {
     const confirmed = await confirmAction({
       title: '删除供应商',
       message: `确定删除「${profile.name}」？`,
-      detail: '这家供应商的配置和钥匙串里的 API Key 都会一并删除，需要重新接入才能使用。',
+      detail: '这家供应商的配置和数据库里的 API Key 都会一并删除，需要重新接入才能使用。',
       tone: 'danger',
       confirmText: '删除供应商',
     });

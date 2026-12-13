@@ -5,6 +5,7 @@ import {
   autoModels, effectiveCapability, effectiveModel, keyIsCooling, planRoute, type RoutePlan,
 } from '../providers/routing';
 import type { Issue } from '../nodes/types';
+import { getNodeDefinition } from '../nodes/definitions';
 import { resolveSheetSpec } from '../nodes/sheet';
 import type {
   BoardDoc, BoardNode, ModelCapability, ModelConfig, ProtocolId, ProviderKey, ProviderProfile,
@@ -17,7 +18,7 @@ const TERMINAL_RUN_STATUSES: RunStatus[] = ['succeeded', 'failed', 'cancelled'];
 
 /** 业务化图片节点：内部仍然是 image.generate / image.edit。 */
 const BUSINESS_IMAGE_NODES = new Set([
-  'character', 'storyboard', 'expression', 'variant', 'turnaround', 'coverage', 'continuity', 'redraw',
+  'character', 'expression', 'variant', 'turnaround', 'coverage', 'scene', 'scene_cast', 'continuity',
 ]);
 
 /** 永远走图片编辑的节点：局部重绘需要源图 + 蒙版。 */
@@ -125,8 +126,16 @@ export function runCapability(doc: BoardDoc, node: BoardNode): string | undefine
   if (node.type === 'dub') return 'video.dub';
   if (EDIT_ONLY_NODES.has(node.type)) return 'image.edit';
   if (BUSINESS_IMAGE_NODES.has(node.type) || node.type === 'image') {
-    const edited = Object.values(doc.edges).some((edge) =>
-      edge.target === node.id && (edge.targetPort === 'references' || edge.targetPort === 'style'));
+    // 连了参考图就按图生图处理。
+    // 判据是「端口角色」而不是端口名：业务节点可以自定义参考图端口名
+    // （场景角色合成就有「角色参考图 / 场景参考图」两个），
+    // 按名字写死会让新节点的参考图不生效——连了图还在文生图。
+    const def = getNodeDefinition(node.type);
+    const edited = Object.values(doc.edges).some((edge) => {
+      if (edge.target !== node.id) return false;
+      const port = def?.inputs.find((item) => item.key === edge.targetPort);
+      return port?.role === 'reference_image' || port?.role === 'style_ref';
+    });
     return edited ? 'image.edit' : 'image.generate';
   }
   return undefined;

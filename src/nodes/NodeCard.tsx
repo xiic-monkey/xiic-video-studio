@@ -1,15 +1,58 @@
 import { useState } from 'react';
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
 import { Play, Square } from 'lucide-react';
-import { getNodeDefinition, visibleInputPorts } from '../domain/nodes/definitions';
+import { getNodeDefinition, VIDEO_MODE_LABEL, VIDEO_PORT_MODE, visibleInputPorts } from '../domain/nodes/definitions';
+import type { PortDef } from '../domain/nodes/types';
+import type { DataType } from '../domain/types';
 import { connectedPortsOf, nodeColor, type StudioNodeData } from '../canvas/mapping';
-import { candidateKind } from '../inspector/model';
+import { candidateKind } from '../domain/nodes/candidate';
 import { useBoardStore } from '../stores/boardStore';
 import { useRunStore } from '../stores/runStore';
 import { useRunController } from '../run/controller';
 import { ResultViewer } from '../ui/ResultViewer';
 import { BODIES } from './bodies';
 import { durationLabel, statusOf, summarizeNode } from './summary';
+
+/**
+ * 素材端口的来源提示。
+ *
+ * 图像族写「出图节点或素材」而不是「图片素材节点」：任何出图节点
+ * （图片 / 场景设定图 / 场景角色合成 / 三视图…）的产物都能当参考图，
+ * 只写素材节点会让人以为别处接不上。
+ */
+function sourceHint(port: PortDef): string | undefined {
+  if (port.dataType === 'image' || port.dataType === 'frame') return '出图节点或素材';
+  if (port.dataType === 'video') return '视频素材';
+  if (port.dataType === 'audio') return '音频素材';
+  if (port.dataType === 'text') return '文本节点';
+  return undefined;
+}
+
+/**
+ * 端口点的类型配色。
+ *
+ * 端口点只有指甲盖大，光看形状分不出接的是什么类型，用颜色编码后
+ * 一眼就能和连线对上（同色族）。色值复用 tokens.css 里的连线角色色，
+ * 换主题只改一处。
+ */
+const PORT_TYPE_COLOR: Record<DataType, string> = {
+  text: 'var(--edge-prompt)',
+  script: 'var(--edge-script)',
+  beat: 'var(--edge-script)',
+  character: 'var(--edge-character-ref)',
+  location: 'var(--edge-location-ref)',
+  prop: 'var(--edge-prop-ref)',
+  image: 'var(--edge-reference-image)',
+  frame: 'var(--edge-frame)',
+  video: 'var(--edge-video-clip)',
+  audio: 'var(--edge-audio)',
+  timeline: 'var(--edge-timeline)',
+  any: 'var(--edge-timeline)',
+};
+
+function portDotColor(dataType: DataType): string {
+  return PORT_TYPE_COLOR[dataType] ?? 'var(--edge-timeline)';
+}
 
 export function NodeCard({ data, selected }: NodeProps<Node<StudioNodeData>>) {
   const [viewerOpen, setViewerOpen] = useState(false);
@@ -45,6 +88,11 @@ export function NodeCard({ data, selected }: NodeProps<Node<StudioNodeData>>) {
   const accent = nodeColor(node.type);
   const activeInputs = visibleInputPorts(def, node);
   const hasPorts = def.inputs.length > 0 || def.outputs.length > 0;
+  // 还没产出东西时，把「这个节点会产出什么」写在卡片上：
+  // 节点名字只说类别，不说跑完会拿到手什么，光看名字猜不出来。
+  // 备注、分组这类不产出任何东西的节点不写这句。
+  const produced = Boolean(run && run.status === 'succeeded' && run.outputAssetIds.length);
+  const showProduct = !produced && def.outputs.length > 0;
 
   return (
     <div
@@ -74,6 +122,7 @@ export function NodeCard({ data, selected }: NodeProps<Node<StudioNodeData>>) {
         )}
       </header>
       {Body ? <Body node={node} run={run} /> : <p className="flow-quote">{summarizeNode(node)}</p>}
+      {showProduct && <p className="flow-product">产物：{def.product}</p>}
       {node.type !== 'group' && (
         <footer>
           {run && run.outputAssetIds.length > 0 ? (
@@ -101,35 +150,41 @@ export function NodeCard({ data, selected }: NodeProps<Node<StudioNodeData>>) {
         />
       )}
       {hasPorts && (
-        <div className="flow-ports">
-          <div className="flow-ports-in">
-            {def.inputs.map((port) => (
-              <div
-                className={`flow-port flow-port-in${activeInputs.some((item) => item.key === port.key) ? '' : ' is-inactive'}`}
-                key={port.key}
-              >
-                <Handle type="target" position={Position.Left} id={port.key} className="flow-handle" />
-                <span>{port.label}{port.required ? ' *' : ''}</span>
-                {/* 素材输入端口空着时告诉用户从哪来，不然就是个悬空的小圆点。
-                    当前模式不接受的端口不给这个提示——那个端口本来就不该连，
-                    提示「从图片素材节点拖入」只会把人引到一条必然报错的连线上。 */}
-                {activeInputs.some((item) => item.key === port.key)
-                  && (port.dataType === 'image' || port.dataType === 'frame' || port.dataType === 'video' || port.dataType === 'audio' || port.dataType === 'text')
-                  && !connected.includes(port.key) && (
-                  <span className="flow-port-hint">
-                    {port.dataType === 'video' ? '视频素材节点'
-                      : port.dataType === 'audio' ? '音频素材节点'
-                        : port.dataType === 'text' ? '文本素材节点'
-                          : '图片素材节点'}
+        <div className="flow-port-layer">
+          <div className="flow-port-col flow-port-col-in">
+            {def.inputs.map((port) => {
+              const active = activeInputs.some((item) => item.key === port.key);
+              // 被当前模式挡住的端口要写清楚它要什么模式：
+              // 只标灰的话，用户只会看到「连不上」，不知道差在哪一步。
+              // 只有视频节点有被模式挡住的端口，所以这里也要看节点类型。
+              const needMode = def.type === 'video' ? VIDEO_PORT_MODE[port.key] : undefined;
+              // 空着的素材端口才需要提示来源；算一次，别在条件里和正文里各调一遍。
+              const hint = active && !connected.includes(port.key) ? sourceHint(port) : undefined;
+              return (
+                <div className={`flow-port flow-port-in${active ? '' : ' is-inactive'}`} key={port.key}>
+                  <Handle type="target" position={Position.Left} id={port.key} className="flow-handle" />
+                  <span className="flow-port-label nodrag">
+                    <i className="flow-port-dot" style={{ background: portDotColor(port.dataType) }} />
+                    <b>{port.label}{port.required ? ' *' : ''}</b>
+                    {/* 素材输入端口空着时告诉用户从哪来，不然就是个悬空的小圆点。
+                        参考图不只来自素材节点：任何出图节点（图片 / 设定图 / 成品画面）
+                        的产物都能当参考图，所以这里写「出图节点或素材」。 */}
+                    {hint && <em className="flow-port-hint">{hint}</em>}
+                    {!active && needMode && (
+                      <em className="flow-port-hint">需「{VIDEO_MODE_LABEL[needMode]}」</em>
+                    )}
                   </span>
-                )}
-              </div>
-            ))}
+                </div>
+              );
+            })}
           </div>
-          <div className="flow-ports-out">
+          <div className="flow-port-col flow-port-col-out">
             {def.outputs.map((port) => (
               <div className="flow-port flow-port-out" key={port.key}>
-                <span>{port.label}</span>
+                <span className="flow-port-label nodrag">
+                  <b>{port.label}</b>
+                  <i className="flow-port-dot" style={{ background: portDotColor(port.dataType) }} />
+                </span>
                 <Handle type="source" position={Position.Right} id={port.key} className="flow-handle" />
               </div>
             ))}

@@ -19,7 +19,6 @@ hex = "0.4"
 # 拆帧 / 缩略图：只开用得到的格式，控制构建体积。
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 hmac = "0.12"
-keyring = { version = "3", features = ["apple-native"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

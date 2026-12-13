@@ -24,7 +24,7 @@ pub struct AuthConfig {
     pub key_ref: String,
 }
 
-/// 供应商下的一个 API Key。明文只存在系统钥匙串，profile 里只存引用与状态。
+/// 供应商下的一个 API Key。明文只存在本机数据库，profile 里只存引用与状态。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderKey {
@@ -40,7 +40,7 @@ pub struct ProviderKey {
     pub status: String,
     #[serde(default)]
     pub cooldown_until: Option<String>,
-    /// 后端注入：钥匙串里是否真的有这个密钥。
+    /// 后端注入：密钥表里是否真的有这个密钥。
     #[serde(default)]
     pub has_secret: bool,
 }

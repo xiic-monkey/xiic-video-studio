@@ -1,6 +1,7 @@
 import type { Edge, Node } from '@xyflow/react';
 import type { BoardDoc, BoardNode, EdgeRole } from '../domain/types';
-import { getNodeDefinition, visibleInputPorts } from '../domain/nodes/definitions';
+import { getNodeDefinition, visibleInputPorts, type VideoMode } from '../domain/nodes/definitions';
+import { decideConnection } from '../domain/graph/connection';
 import { validateConnection } from '../domain/graph/validate';
 import { danglingEdgeIds } from '../domain/graph/dangling';
 import type { NodeDefinition, PortDef } from '../domain/nodes/types';
@@ -136,6 +137,16 @@ export function recordMeasured(id: string, width: number, height: number): void 
   for (const listener of measuredListeners) listener();
 }
 
+/**
+ * 当前画布上所有已实测的节点尺寸。
+ *
+ * 落位与一键整理都要靠它判断「新节点会不会压在已有卡片上」。
+ * 尺寸没量到的节点（还没渲染过）不在表里，调用方自己兜底。
+ */
+export function measuredSizes(): Record<string, { width: number; height: number }> {
+  return Object.fromEntries(measuredCache);
+}
+
 /** 订阅 measured 变化，返回退订函数。 */
 export function subscribeMeasured(listener: () => void): () => void {
   measuredListeners.add(listener);
@@ -266,7 +277,16 @@ export interface DropPlan {
   replaceEdgeId?: string;
   /** 连线会被画布判为非法时的原因。 */
   blocked?: string;
+  /** 要先切到这个视频模式，端口才收这类素材。 */
+  switchMode?: VideoMode;
 }
+
+/** 素材种类 → 当前模式下被藏起来的那个端口。 */
+const HIDDEN_PORT_FOR_KIND: Record<string, string> = {
+  image: 'references',
+  video: 'referenceVideo',
+  audio: 'referenceAudio',
+};
 
 /**
  * 拖素材落到节点上的完整决策。
@@ -274,6 +294,9 @@ export interface DropPlan {
  * 和手动拖线走同一套校验（类型、单入端口、模式冲突），差别只有一处：
  * 校验时把「将被替换掉的那条旧边」排除在外——单入端口本来就允许换源，
  * 不排除的话每次拖素材都会撞上「只能连接一个来源」。
+ *
+ * 当前模式不收这类素材时，先看能不能靠切模式接上（视频节点的首尾帧 ↔ 全能参考）：
+ * 能就一并把模式切了，不能才回一句「这个节点不接受这类素材」。
  */
 export function planDropConnection(
   doc: BoardDoc,
@@ -284,7 +307,17 @@ export function planDropConnection(
 ): DropPlan {
   const def = getNodeDefinition(target.type);
   const port = pickDropPort(def, target, kind);
-  if (!port) return {};
+  if (!port) {
+    const hiddenKey = HIDDEN_PORT_FOR_KIND[kind];
+    const hidden = def?.inputs.find((item) => item.key === hiddenKey);
+    if (!hidden) return {};
+    const decision = decideConnection(doc, sourceId, sourcePortKey, target.id, hiddenKey);
+    // 拒绝也要把真实原因带出去：吞成「这个节点不接受这类素材」的话，
+    // 用户会去改模式，而真正的原因（比如参考视频已被占用）跟模式无关。
+    if (decision.action === 'reject') return { port: hidden, blocked: decision.message };
+    if (decision.action !== 'switchMode') return {};
+    return { port: hidden, switchMode: decision.mode };
+  }
   const existing = Object.values(doc.edges)
     .find((edge) => edge.target === target.id && edge.targetPort === port.key);
   const probe = existing
@@ -327,13 +360,13 @@ export function nodeColor(type: string): string {
     case 'location_variant': return 'var(--node-coverage)';
     case 'shot_breakdown': return 'var(--node-storyboard)';
     case 'shot_prompt': return 'var(--node-storyboard)';
-    case 'storyboard': return 'var(--node-storyboard)';
     case 'expression': return 'var(--node-expression)';
     case 'variant': return 'var(--node-variant)';
     case 'turnaround': return 'var(--node-turnaround)';
     case 'coverage': return 'var(--node-coverage)';
+    case 'scene': return 'var(--node-coverage)';
+    case 'scene_cast': return 'var(--node-coverage)';
     case 'continuity': return 'var(--node-continuity)';
-    case 'redraw': return 'var(--node-redraw)';
     case 'inpaint': return 'var(--node-inpaint)';
     case 'note': return 'var(--node-note)';
     case 'group': return 'var(--node-group)';

@@ -1,5 +1,4 @@
 use chrono::Utc;
-use keyring::Entry;
 use reqwest::Client;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
@@ -21,11 +20,16 @@ mod media;
 mod production;
 mod run_authorization;
 mod runs;
+// 供应商 API Key 的存取：明文只留在本机数据库，前端拿不到。
+mod secrets;
 mod security;
 mod sheet;
 
 const CREDENTIAL_ACCOUNT_PREFIX: &str = "provider/";
-const KEYCHAIN_SERVICE: &str = "com.frameforge.studio";
+
+/// 素材外链密钥在密钥表里的引用名。
+const ASSET_HOST_ACCESS_KEY_REF: &str = "asset-host/access-key";
+const ASSET_HOST_SECRET_KEY_REF: &str = "asset-host/secret-key";
 
 // 精确匹配而非子串：RunRecord.cacheKey 必须保留，否则导入/重启后缓存命中与 stale 判定全部失效。
 // 不含裸 "key"——画布节点数据里 key/value 是常见结构，按名字剥会吞掉用户内容。
@@ -83,7 +87,16 @@ fn open_db(path: &PathBuf) -> Result<Connection, String> {
     db::open(path)
 }
 
-/// 资产桶配置：连接参数存在 app_settings，密钥只在 keychain。
+/// 项目数据库路径。
+fn db_path(state: &AppState) -> Result<PathBuf, String> {
+    state
+        .db_path
+        .lock()
+        .map(|path| path.clone())
+        .map_err(|_| "Project database lock poisoned".to_string())
+}
+
+/// 资产桶配置：连接参数存在 app_settings，密钥存在本机数据库。
 pub(crate) fn asset_host_internal(
     state: &AppState,
 ) -> Result<gateway::transport::AssetHostConfig, String> {
@@ -103,58 +116,50 @@ pub(crate) fn asset_host_internal(
         Some(payload) => serde_json::from_str(&payload).unwrap_or_default(),
         None => gateway::transport::AssetHostConfig::default(),
     };
-    if let Ok(entry) = Entry::new("com.frameforge.studio", "asset-host/access-key") {
-        config.access_key = entry.get_password().ok();
-    }
-    if let Ok(entry) = Entry::new("com.frameforge.studio", "asset-host/secret-key") {
-        config.secret_key = entry.get_password().ok();
-    }
+    config.access_key = secrets::read(&connection, ASSET_HOST_ACCESS_KEY_REF);
+    config.secret_key = secrets::read(&connection, ASSET_HOST_SECRET_KEY_REF);
     Ok(config)
 }
 
 #[tauri::command]
-fn save_provider_credential(provider_id: String, api_key: String) -> Result<(), String> {
+fn save_provider_credential(
+    provider_id: String,
+    api_key: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     if api_key.trim().is_empty() {
         return Err("API key cannot be empty".to_string());
     }
     if provider_id.trim().is_empty() {
         return Err("Provider id cannot be empty".to_string());
     }
-    let entry = Entry::new(
-        KEYCHAIN_SERVICE,
-        &format!("{CREDENTIAL_ACCOUNT_PREFIX}{provider_id}"),
+    let connection = open_db(&db_path(&state)?)?;
+    secrets::write(
+        &connection,
+        &secrets::legacy_key_ref(&provider_id),
+        api_key.trim(),
     )
-    .map_err(|error| error.to_string())?;
-    entry
-        .set_password(api_key.trim())
-        .map_err(|error| error.to_string())
 }
 
-/// 内部读取凭据。API Key 只存在系统钥匙串，前端拿不到明文。
-pub(crate) fn provider_credential(provider_id: &str) -> Result<Option<String>, String> {
-    let entry = Entry::new(
-        KEYCHAIN_SERVICE,
-        &format!("{CREDENTIAL_ACCOUNT_PREFIX}{provider_id}"),
-    )
-    .map_err(|error| error.to_string())?;
-    match entry.get_password() {
-        Ok(api_key) => Ok(Some(api_key)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(error) => Err(error.to_string()),
-    }
+/// 内部读取凭据。API Key 只存在本机数据库，前端拿不到明文。
+pub(crate) fn provider_credential(
+    state: &AppState,
+    provider_id: &str,
+) -> Result<Option<String>, String> {
+    let connection = open_db(&db_path(state)?)?;
+    Ok(secrets::read(&connection, &secrets::legacy_key_ref(provider_id)))
 }
 
-/// 按 key_ref 读取钥匙串里的密钥（多 Key 场景用）。
-pub(crate) fn provider_key_secret(key_ref: &str) -> Option<String> {
+/// 按 key_ref 读取密钥（多 Key 场景用）。
+pub(crate) fn provider_key_secret(state: &AppState, key_ref: &str) -> Option<String> {
     if key_ref.trim().is_empty() {
         return None;
     }
-    Entry::new(KEYCHAIN_SERVICE, key_ref)
-        .ok()
-        .and_then(|entry| entry.get_password().ok())
+    let connection = open_db(&db_path(state).ok()?).ok()?;
+    secrets::read(&connection, key_ref)
 }
 
-/// 保存某个 Key。同一供应商可以有多个 Key，账户名按 key_id 区分。
+/// 保存某个 Key。同一供应商可以有多个 Key，引用按 key_id 区分。
 #[tauri::command]
 fn save_provider_key(
     provider_id: String,
@@ -168,40 +173,35 @@ fn save_provider_key(
     if provider_id.trim().is_empty() || key_id.trim().is_empty() {
         return Err("Provider id and key id cannot be empty".to_string());
     }
-    let account = format!("{CREDENTIAL_ACCOUNT_PREFIX}{provider_id}/key/{key_id}");
-    Entry::new(KEYCHAIN_SERVICE, &account)
-        .map_err(|error| error.to_string())?
-        .set_password(api_key.trim())
-        .map_err(|error| error.to_string())?;
+    let connection = open_db(&db_path(&state)?)?;
+    secrets::write(
+        &connection,
+        &secrets::key_ref(&provider_id, &key_id),
+        api_key.trim(),
+    )?;
     // 重新填了密钥就意味着用户想继续用它：把之前的失效 / 冷却状态清掉，
     // 否则这个 Key 会永远被跳过（401 作废后没有任何恢复入口）。
     let _ = runs::reset_key_status(&state, &provider_id, &key_id);
     Ok(())
 }
 
-/// 删除某个 Key（钥匙串与配置里的状态一起清掉）。
+/// 删除某个 Key（密钥与配置里的状态一起清掉）。
 #[tauri::command]
 fn delete_provider_key(
     provider_id: String,
     key_id: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let account = format!("{CREDENTIAL_ACCOUNT_PREFIX}{provider_id}/key/{key_id}");
-    if let Ok(entry) = Entry::new(KEYCHAIN_SERVICE, &account) {
-        match entry.delete_credential() {
-            Ok(()) => {}
-            Err(keyring::Error::NoEntry) => {}
-            Err(error) => return Err(error.to_string()),
-        }
-    }
-    // 钥匙串里没了，配置里的失效 / 冷却状态也要一起清掉。
+    let connection = open_db(&db_path(&state)?)?;
+    secrets::delete(&connection, &secrets::key_ref(&provider_id, &key_id))?;
+    // 密钥没了，配置里的失效 / 冷却状态也要一起清掉。
     let _ = runs::reset_key_status(&state, &provider_id, &key_id);
     Ok(())
 }
 
-/// 素材外链的访问密钥与密钥（存在钥匙串里）。
+/// 素材外链的访问密钥与密钥（存在本机数据库里）。
 ///
-/// 供导出时精确抹除残留的密钥值用：钥匙串读不到就返回空，不让导出失败。
+/// 供导出时精确抹除残留的密钥值用：读不到就返回空，不让导出失败。
 pub(crate) fn asset_host_secrets(state: &AppState) -> Vec<String> {
     let Ok(config) = asset_host_internal(state) else {
         return Vec::new();
@@ -499,6 +499,139 @@ fn delete_project_asset(
     delete_project_asset_data(&mut connection, &project_id, &asset_id)
 }
 
+/// 素材的引用情况。
+///
+/// 界面要分清两种删除：从资产库里移除（只是摘掉收录，节点照旧能用）
+/// 和彻底删除（动磁盘文件，被引用时必须拦下来）。
+/// 这份状态就是给界面做这个区分的。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AssetUsage {
+    /// 是否还收录在本项目的资产库里。
+    in_library: bool,
+    /// 全部引用处数（画布节点、运行、任务、制作数据），与删除拦截口径一致。
+    references: i64,
+    /// 画布上的引用处数：用户最关心的是「有没有节点正在用它」。
+    board_references: i64,
+    /// 别的项目也在用的数量。
+    shared_projects: i64,
+    /// 磁盘上的素材文件是否还在：决定能不能从节点还原。
+    file_exists: bool,
+}
+
+fn asset_usage_data(
+    connection: &Connection,
+    data_dir: &Path,
+    project_id: &str,
+    asset_id: &str,
+) -> Result<AssetUsage, String> {
+    let in_library: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM project_assets WHERE project_id=?1 AND asset_id=?2",
+            params![project_id, asset_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    let shared_projects: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM project_assets WHERE asset_id=?1 AND project_id<>?2",
+            params![asset_id, project_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    let references = count_asset_references(connection, asset_id)?;
+    let board_references: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM boards WHERE payload LIKE ?1",
+            [format!("%{asset_id}%")],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    let file_exists = connection
+        .query_row("SELECT path FROM assets WHERE id=?1", [asset_id], |row| {
+            row.get::<_, String>(0)
+        })
+        .ok()
+        .and_then(|path| assets::absolute_path(data_dir, &path).ok())
+        .map(|absolute| absolute.exists())
+        .unwrap_or(false);
+    Ok(AssetUsage {
+        in_library: in_library > 0,
+        references,
+        board_references,
+        shared_projects,
+        file_exists,
+    })
+}
+
+/// 素材的引用情况：是否在资产库里、被谁用着、还能不能还原。
+#[tauri::command]
+fn asset_usage(
+    project_id: String,
+    asset_id: String,
+    state: State<'_, AppState>,
+) -> Result<AssetUsage, String> {
+    let path = state
+        .db_path
+        .lock()
+        .map_err(|_| "db lock".to_string())?
+        .clone();
+    let connection = db::open(&path)?;
+    asset_usage_data(&connection, &state.data_dir, &project_id, &asset_id)
+}
+
+/// 把素材重新收录进项目资产库。
+///
+/// 场景：用户把素材从资产库里移除后，节点上的产物仍然引用着它，
+/// 需要从节点右键把它收回来。素材本体（库行 + 磁盘文件）必须还在，
+/// 否则还原不了。
+#[tauri::command]
+fn add_project_asset(
+    project_id: String,
+    asset_id: String,
+    state: State<'_, AppState>,
+) -> Result<assets::AssetRef, String> {
+    let path = state
+        .db_path
+        .lock()
+        .map_err(|_| "db lock".to_string())?
+        .clone();
+    let mut connection = db::open(&path)?;
+    add_project_asset_data(&mut connection, &state.data_dir, &project_id, &asset_id)
+}
+
+fn add_project_asset_data(
+    connection: &mut Connection,
+    data_dir: &Path,
+    project_id: &str,
+    asset_id: &str,
+) -> Result<assets::AssetRef, String> {
+    let payload: String = connection
+        .query_row("SELECT payload FROM assets WHERE id=?1", [asset_id], |row| row.get(0))
+        .map_err(|_| "素材已被彻底删除，无法还原".to_string())?;
+    let asset: assets::AssetRef =
+        serde_json::from_str(&payload).map_err(|error| error.to_string())?;
+    let absolute = assets::absolute_path(data_dir, &asset.path)?;
+    if !absolute.exists() {
+        return Err("素材文件已不在磁盘上，无法还原".to_string());
+    }
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| error.to_string())?;
+    production::repository::record_asset_membership(
+        &transaction,
+        project_id,
+        &asset,
+        &production::repository::AssetOrigin {
+            kind: "restored".into(),
+            reference: None,
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    transaction.commit().map_err(|error| error.to_string())?;
+    Ok(asset)
+}
+
 /// 统计素材被多少条记录「内容引用」（画布节点、运行、任务、制作数据）。
 ///
 /// asset_id 是十六进制哈希，不含 LIKE 通配符，直接拼模式是安全的。
@@ -615,15 +748,15 @@ fn list_provider_profiles(state: State<'_, AppState>) -> Result<Vec<Value>, Stri
             serde_json::from_str(&payload).map_err(|error| error.to_string())
         })
         .collect::<Result<Vec<_>, _>>()?;
-    inject_key_state(&mut profiles);
+    inject_key_state(&mut profiles, &connection);
     Ok(profiles)
 }
 
-/// 注入每个 Key 的「钥匙串里是否真的有密钥」，前端据此显示状态。
+/// 注入每个 Key 的「密钥表里是否真的有密钥」，前端据此显示状态。
 ///
 /// 直接在原始 JSON 上改：经过 ProviderProfile 结构体会丢掉未建模的字段
 ///（绑定参数、能力上限等），前端一保存就把残缺结构写回库，配置被悄悄洗掉。
-fn inject_key_state(profiles: &mut [Value]) {
+fn inject_key_state(profiles: &mut [Value], connection: &Connection) {
     for profile in profiles.iter_mut() {
         let Some(object) = profile.as_object_mut() else {
             continue;
@@ -656,7 +789,7 @@ fn inject_key_state(profiles: &mut [Value]) {
                 } else {
                     key_ref
                 };
-                let has_secret = provider_key_secret(&resolved).is_some();
+                let has_secret = secrets::read(connection, &resolved).is_some();
                 key_object.insert("hasSecret".to_string(), Value::Bool(has_secret));
                 let enabled = key_object
                     .get("enabled")
@@ -678,7 +811,7 @@ fn inject_key_state(profiles: &mut [Value]) {
                 .and_then(|auth| auth.get("keyRef"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            provider_key_secret(auth_ref).is_some()
+            secrets::read(connection, auth_ref).is_some()
         } else {
             usable
         };
@@ -792,9 +925,9 @@ fn save_provider_profile(mut profile: Value, state: State<'_, AppState>) -> Resu
     Ok(())
 }
 
-/// 删掉供应商的配置行（钥匙串另算）。
+/// 删掉供应商的配置行（密钥另算）。
 ///
-/// 拆成独立函数是为了能直接测：钥匙串在测试环境里碰不到，
+/// 拆成独立函数是为了能直接测：密钥表在测试环境里另有一份，
 /// 但「配置行确实没了」这条必须保证。
 fn delete_provider_profile_data(connection: &Connection, provider_id: &str) -> Result<(), String> {
     connection
@@ -803,9 +936,9 @@ fn delete_provider_profile_data(connection: &Connection, provider_id: &str) -> R
     Ok(())
 }
 
-/// 删掉一个供应商配置，连同它在钥匙串里的密钥。
+/// 删掉一个供应商配置，连同它在密钥表里的密钥。
 ///
-/// 密钥必须一起清：只删数据库行的话，密钥会留在钥匙串里没人能删，
+/// 密钥必须一起清：只删配置行的话，密钥会留在密钥表里没人能删，
 /// 也可能让「按 key_ref 找密钥」的路径捡到孤儿条目。
 #[tauri::command]
 fn delete_provider_profile(provider_id: String, state: State<'_, AppState>) -> Result<(), String> {
@@ -818,43 +951,9 @@ fn delete_provider_profile(provider_id: String, state: State<'_, AppState>) -> R
         .map_err(|_| "db lock".to_string())?
         .clone();
     let connection = db::open(&path)?;
-    // 先读配置：要知道这家供应商用了哪些 key_ref，才能把钥匙串条目清干净。
-    let payload: Option<String> = connection
-        .query_row(
-            "SELECT payload FROM provider_profiles WHERE id=?1",
-            [&provider_id],
-            |row| row.get(0),
-        )
-        .ok();
-    if let Some(payload) = payload {
-        let profile: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
-        let mut refs: Vec<String> = Vec::new();
-        if let Some(keys) = profile.get("keys").and_then(Value::as_array) {
-            for key in keys {
-                if let Some(reference) = key.get("keyRef").and_then(Value::as_str) {
-                    refs.push(reference.to_string());
-                }
-            }
-        }
-        // 旧版单 Key：账户名就是 provider/{id}。
-        if let Some(reference) = profile
-            .get("auth")
-            .and_then(|auth| auth.get("keyRef"))
-            .and_then(Value::as_str)
-        {
-            refs.push(reference.to_string());
-        }
-        refs.push(format!("{CREDENTIAL_ACCOUNT_PREFIX}{provider_id}"));
-        for reference in refs {
-            if let Ok(entry) = Entry::new(KEYCHAIN_SERVICE, &reference) {
-                match entry.delete_credential() {
-                    Ok(()) => {}
-                    Err(keyring::Error::NoEntry) => {}
-                    Err(error) => return Err(error.to_string()),
-                }
-            }
-        }
-    }
+    // 这家供应商名下的密钥要一并清掉：按前缀删，
+    // profile 里可能只剩 auth.keyRef 这类旧引用，逐个删会漏。
+    secrets::delete_provider(&connection, &provider_id)?;
     delete_provider_profile_data(&connection, &provider_id)?;
     // Key 的失效 / 冷却状态也要清掉，否则同一个 id 重新接入时会被跳过。
     let _ = runs::reset_key_status(&state, &provider_id, "default");
@@ -867,11 +966,12 @@ async fn provider_has_key(provider_id: String, state: State<'_, AppState>) -> Re
     // 只读旧账户会让用新约定保存 Key 的供应商误判为「没有 Key」。
     let Some(profile) = runs::load_provider_profile(&state, &provider_id)? else {
         // profile 不存在时维持旧行为，仍尝试旧单 Key 账户。
-        return Ok(provider_credential(&provider_id)?.is_some());
+        return Ok(provider_credential(&state, &provider_id)?.is_some());
     };
+    let connection = open_db(&db_path(&state)?)?;
     Ok(test_key_refs(&profile, &provider_id)
         .into_iter()
-        .any(|key_ref| provider_key_secret(&key_ref).is_some()))
+        .any(|key_ref| secrets::read(&connection, &key_ref).is_some()))
 }
 
 #[derive(serde::Serialize)]
@@ -1079,9 +1179,10 @@ async fn fetch_provider_models(
 ) -> Result<ProviderModelsResult, String> {
     let profile = runs::load_provider_profile(&state, &provider_id)?
         .ok_or_else(|| "供应商未配置".to_string())?;
+    let connection = open_db(&db_path(&state)?)?;
     let key = test_key_refs(&profile, &provider_id)
         .into_iter()
-        .find_map(|key_ref| provider_key_secret(&key_ref))
+        .find_map(|key_ref| secrets::read(&connection, &key_ref))
         .ok_or_else(|| "尚未保存 API Key".to_string())?;
     let base = profile.base_url.trim().trim_end_matches('/');
     if base.is_empty() {
@@ -1125,9 +1226,10 @@ async fn test_provider_profile(
 ) -> Result<ProviderTestResult, String> {
     let profile = runs::load_provider_profile(&state, &provider_id)?
         .ok_or_else(|| "Provider 未配置".to_string())?;
+    let connection = open_db(&db_path(&state)?)?;
     let key = test_key_refs(&profile, &provider_id)
         .into_iter()
-        .find_map(|key_ref| provider_key_secret(&key_ref))
+        .find_map(|key_ref| secrets::read(&connection, &key_ref))
         .ok_or_else(|| "尚未保存 API Key".to_string())?;
     let client = http_client()?;
     if profile.adapter == "openai-compatible" {
@@ -1178,25 +1280,20 @@ fn save_asset_host(config: Value, state: State<'_, AppState>) -> Result<(), Stri
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    if !access_key.is_empty() {
-        Entry::new(KEYCHAIN_SERVICE, "asset-host/access-key")
-            .map_err(|error| error.to_string())?
-            .set_password(&access_key)
-            .map_err(|error| error.to_string())?;
-    }
-    if !secret_key.is_empty() {
-        Entry::new(KEYCHAIN_SERVICE, "asset-host/secret-key")
-            .map_err(|error| error.to_string())?
-            .set_password(&secret_key)
-            .map_err(|error| error.to_string())?;
-    }
-    let public = asset_host_payload(&config);
     let path = state
         .db_path
         .lock()
         .map_err(|_| "db lock".to_string())?
         .clone();
-    db::open(&path)?
+    let connection = db::open(&path)?;
+    if !access_key.is_empty() {
+        secrets::write(&connection, ASSET_HOST_ACCESS_KEY_REF, &access_key)?;
+    }
+    if !secret_key.is_empty() {
+        secrets::write(&connection, ASSET_HOST_SECRET_KEY_REF, &secret_key)?;
+    }
+    let public = asset_host_payload(&config);
+    connection
         .execute(
             "INSERT INTO app_settings (key, value) VALUES ('asset_host', ?1)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -2389,6 +2486,8 @@ pub fn run() {
             read_project_asset_text,
             list_project_assets,
             delete_project_asset,
+            add_project_asset,
+            asset_usage,
             destroy_asset,
             pick_media_files,
             pick_script_file,
@@ -2556,12 +2655,14 @@ mod tests {
             "keys": [{ "id": "k1", "label": "主", "keyRef": "provider/p1/key/k1", "enabled": true, "status": "active" }]
         });
         let mut profiles = vec![profile];
-        inject_key_state(&mut profiles);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let connection = db::open(&dir.path().join("db.sqlite3")).expect("open");
+        inject_key_state(&mut profiles, &connection);
         let models = profiles[0]["models"].as_array().expect("models");
         assert_eq!(models[0]["params"][0]["key"], "quality");
         assert_eq!(models[0]["capabilities"][0]["supportsMask"], true);
         assert_eq!(models[0]["capabilities"][0]["maxReferenceImages"], 4);
-        // 没有钥匙串密钥时 hasKey 为 false，但仍要保留 hasSecret 字段。
+        // 没有保存密钥时 hasKey 为 false，但仍要保留 hasSecret 字段。
         assert_eq!(profiles[0]["keys"][0]["hasSecret"], false);
         assert_eq!(profiles[0]["hasKey"], false);
     }
@@ -2843,6 +2944,94 @@ mod tests {
             assert_eq!(count, 0);
         }
         assert!(!body.exists(), "磁盘文件要被清掉");
+    }
+
+    /// 从节点把素材收回资产库：解除过收录后要能加回来，
+    /// 素材本体（库行与磁盘文件）不能被动过。
+    #[test]
+    fn add_project_asset_restores_the_membership() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite3");
+        let mut connection = db::open(&path).unwrap();
+        seed_project(&connection, "p1");
+        let asset_id = "asset-p1";
+        connection
+            .execute(
+                "UPDATE assets SET payload=?1 WHERE id=?2",
+                [
+                    r#"{"id":"asset-p1","kind":"video","path":"cas/video.mp4","thumbPath":null,"proxyPath":null,"mime":"video/mp4","width":null,"height":null,"duration":null,"bytes":1,"createdAt":"now","provenance":{}}"#,
+                    asset_id,
+                ],
+            )
+            .unwrap();
+        let body = dir.path().join("cas/video.mp4");
+        std::fs::create_dir_all(body.parent().unwrap()).unwrap();
+        std::fs::write(&body, b"x").unwrap();
+
+        // 用户把它从资产库里移除了。
+        delete_project_asset_data(&mut connection, "p1", asset_id).unwrap();
+        let memberships: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM project_assets WHERE project_id='p1' AND asset_id=?1",
+                [asset_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(memberships, 0);
+
+        // 从节点右键收回：关联要回来，素材本体不能变。
+        add_project_asset_data(&mut connection, dir.path(), "p1", asset_id).unwrap();
+        let memberships: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM project_assets WHERE project_id='p1' AND asset_id=?1",
+                [asset_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(memberships, 1, "素材要重新收录进资产库");
+        assert!(body.exists(), "磁盘文件不能被动");
+        // 幂等：已经在库里再加一次不报错。
+        add_project_asset_data(&mut connection, dir.path(), "p1", asset_id).unwrap();
+
+        // 文件没了就还原不了，要说清楚原因。
+        std::fs::remove_file(&body).unwrap();
+        let error = add_project_asset_data(&mut connection, dir.path(), "p1", asset_id).unwrap_err();
+        assert!(error.contains("还原"), "{error}");
+    }
+
+    /// 引用情况要能区分「在不在库里」和「有没有节点在用」。
+    #[test]
+    fn asset_usage_reports_library_state_and_node_references() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite3");
+        let mut connection = db::open(&path).unwrap();
+        seed_project(&connection, "p1");
+        let asset_id = "asset-p1";
+        let body = dir.path().join("cas/video.mp4");
+        std::fs::create_dir_all(body.parent().unwrap()).unwrap();
+        std::fs::write(&body, b"x").unwrap();
+
+        let usage = asset_usage_data(&connection, dir.path(), "p1", asset_id).unwrap();
+        assert!(usage.in_library, "刚收录的素材应该在库里");
+        assert!(usage.file_exists);
+        assert_eq!(usage.board_references, 0);
+
+        // 画布上有个节点用了它。
+        connection
+            .execute(
+                "UPDATE boards SET payload=?1 WHERE id='board-p1'",
+                [format!("{{\"nodes\":{{\"n1\":{{\"data\":{{\"assetId\":\"{asset_id}\"}}}}}}}}")],
+            )
+            .unwrap();
+        let usage = asset_usage_data(&connection, dir.path(), "p1", asset_id).unwrap();
+        assert_eq!(usage.board_references, 1, "画布引用数要算出来");
+
+        // 从资产库移除：还在库外，但节点照样在用。
+        delete_project_asset_data(&mut connection, "p1", asset_id).unwrap();
+        let usage = asset_usage_data(&connection, dir.path(), "p1", asset_id).unwrap();
+        assert!(!usage.in_library, "移除后不在库里");
+        assert_eq!(usage.board_references, 1, "移除不能影响节点上的引用");
+        assert!(usage.file_exists, "文件要留着，才能从节点还原");
     }
 
     /// 删掉供应商配置行：只删自己那家，别家不受影响，删两次也不报错。

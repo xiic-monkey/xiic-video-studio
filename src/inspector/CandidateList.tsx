@@ -4,7 +4,7 @@ import { statusOf } from '../nodes/summary';
 import { useAssetUrl } from '../nodes/useAssetUrl';
 import { useTextAsset } from '../nodes/useTextAsset';
 import { ResultViewer } from '../ui/ResultViewer';
-import type { CandidateKind } from './model';
+import type { CandidateKind } from '../domain/nodes/candidate';
 
 interface CandidateListProps {
   run?: RunRecord;

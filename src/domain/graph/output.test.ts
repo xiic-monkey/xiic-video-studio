@@ -84,6 +84,14 @@ describe('resolveNodeOutput', () => {
     expect(resolveInlineText(empty, 'data')).toBeUndefined();
   });
 
+  it('场景设定图跑完后，产物就是它的产出：能接给下游的参考图端口', () => {
+    const node = { id: 'sc', type: 'scene', typeVersion: 1, position: { x: 0, y: 0 }, z: 0, data: {} } as never;
+    const run = { id: 'run', nodeId: 'sc', status: 'succeeded', selectedAssetId: 'asset-scene', outputAssetIds: ['asset-scene'], startedAt: '2026-01-01T00:00:00Z' } as never;
+    expect(resolveNodeOutput(node, 'image', [run])).toBe('asset-scene');
+    // 还没跑过就没有产出：下游会缺输入。
+    expect(resolveNodeOutput(node, 'image', [])).toBeUndefined();
+  });
+
   it('keeps the last successful output when a newer attempt failed or is still running', () => {
     const node = { id: 'generated', type: 'image_generate', typeVersion: 1, position: { x: 0, y: 0 }, z: 0, data: {} } as never;
     const succeeded = { id: 'run_ok', nodeId: 'generated', status: 'succeeded', selectedAssetId: 'asset-ok', outputAssetIds: ['asset-ok'], startedAt: '2026-01-01T00:00:00Z' } as never;

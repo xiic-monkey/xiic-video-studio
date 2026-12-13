@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { ProviderProfile } from '../domain/types';
 import { edge, makeDoc, node } from '../domain/graph/testFixtures';
-import { capabilityForNode, capabilityLabel, modelOptions } from './model';
+import { profileFromTemplate, providerTemplates } from '../domain/providers/providerCatalog';
+import { capabilityForNode, capabilityLabel, modelChoices, modelOptions } from './model';
 
 const capability = (name: string) => ({ capability: name, inputTransport: ['dataUrl'] as const, async: false });
 
@@ -75,5 +76,18 @@ describe('model capability routing', () => {
     ]);
     // 能力不匹配的模型不出现：它只是文本模型，不能出现在生图列表里。
     expect(modelOptions(custom, 'image.generate')).toEqual([]);
+  });
+
+  it('接了火山方舟，Seedance 各档都进视频节点的模型列表', () => {
+    const template = providerTemplates().find((item) => item.id === 'volcengine-ark')!;
+    const profile = profileFromTemplate(template, []);
+    // 配上 Key 才算已接入：没 Key 的供应商不参与模型列表。
+    profile.keys = profile.keys?.map((key) => ({ ...key, hasSecret: true }));
+    const ids = modelChoices([profile], 'video.generate').map((choice) => choice.modelId);
+    expect(ids).toContain('doubao-seedance-2-5-260628');
+    expect(ids).toContain('doubao-seedance-2-5-flash-261115');
+    expect(ids).toContain('doubao-seedance-2-0-260128');
+    expect(ids).toContain('doubao-seedance-2-0-fast-260128');
+    expect(ids).toContain('doubao-seedance-2-0-mini-260615');
   });
 });

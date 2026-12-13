@@ -1,4 +1,5 @@
 import { newId } from '../ids';
+import { VIDEO_PORTS_BY_MODE, type VideoMode } from '../nodes/definitions';
 import type { BoardDoc, BoardEdge, BoardNode } from '../types';
 import { danglingEdgeIds } from './dangling';
 
@@ -16,7 +17,11 @@ export type GraphCommand =
   | { type: 'pruneDanglingEdges' }
   | { type: 'setViewport'; viewport: BoardDoc['viewport'] }
   | { type: 'group'; groupId: string; childIds: string[]; label: string; sizes?: Record<string, { width: number; height: number }> }
-  | { type: 'ungroup'; groupId: string };
+  | { type: 'ungroup'; groupId: string }
+  /** 切视频节点模式：断掉新模式不收的连线，再写入新模式。 */
+  | { type: 'setVideoMode'; nodeId: string; mode: VideoMode }
+  /** 切模式 + 连线，一步做完（用户拖线时的默认动作）。 */
+  | { type: 'connectWithMode'; targetId: string; mode: VideoMode; edge: BoardEdge };
 
 function stamp(doc: BoardDoc): BoardDoc {
   return { ...doc, updatedAt: new Date().toISOString() };
@@ -96,6 +101,21 @@ export function applyGraphCommand(doc: BoardDoc, command: GraphCommand): BoardDo
     }
     case 'connect':
       return stamp({ ...doc, edges: { ...doc.edges, [command.edge.id]: command.edge } });
+    case 'setVideoMode': {
+      const node = doc.nodes[command.nodeId];
+      if (!node) return doc;
+      return stamp({
+        ...doc,
+        nodes: { ...doc.nodes, [command.nodeId]: { ...node, data: { ...node.data, mode: command.mode } } },
+        edges: dropModeEdges(doc, command.nodeId, command.mode),
+      });
+    }
+    case 'connectWithMode': {
+      // 切模式与连线必须是一步：拆成两条命令的话，中间那一步会留下
+      // 「模式已经切了、线还没连」的半成品状态，撤销也会退不回去。
+      const withMode = applyGraphCommand(doc, { type: 'setVideoMode', nodeId: command.targetId, mode: command.mode });
+      return stamp({ ...withMode, edges: { ...withMode.edges, [command.edge.id]: command.edge } });
+    }
     case 'connectMany': {
       const edges = { ...doc.edges };
       for (const edge of command.edges) edges[edge.id] = edge;
@@ -164,6 +184,21 @@ export function applyGraphCommand(doc: BoardDoc, command: GraphCommand): BoardDo
       return stamp({ ...doc, nodes });
     }
   }
+}
+
+/**
+ * 切到某个模式后，这些端口上的连线必须断掉。
+ *
+ * 规则住在 nodes/definitions 的模式表里：新模式不收的端口一律断——
+ * 留着那条边，节点就会带着一条永远跑不了的连线运行。
+ */
+function dropModeEdges(doc: BoardDoc, nodeId: string, mode: VideoMode): Record<string, BoardEdge> {
+  const keep = new Set(VIDEO_PORTS_BY_MODE[mode]);
+  const edges = { ...doc.edges };
+  for (const edge of Object.values(edges)) {
+    if (edge.target === nodeId && !keep.has(edge.targetPort)) delete edges[edge.id];
+  }
+  return edges;
 }
 
 export function addNodeCommand(node: BoardNode): GraphCommand {

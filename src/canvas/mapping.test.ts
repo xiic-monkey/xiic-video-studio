@@ -126,12 +126,51 @@ describe('拖放连线决策', () => {
     return { ...base, data: { ...base.data, mode } };
   }
 
-  it('文生视频模式不接受素材：不连，也不报错', () => {
+  it('文生视频模式：拖图片上去会切到全能参考，而不是丢一句「不接受」', () => {
+    // 用户的意图很明确：把图当参考。模式应该跟着连线走。
     const target = video('t2v');
     const doc = makeDoc([node('src', 'image_source', { kind: 'image', assetId: 'a1' }), target], []);
     const plan = planDropConnection(doc, 'src', 'image', target, 'image');
-    expect(plan.port).toBeUndefined();
     expect(plan.blocked).toBeUndefined();
+    expect(plan.port?.key).toBe('references');
+    expect(plan.switchMode).toBe('reference');
+  });
+
+  it('切换会断掉已有连线时不动手：只在连线模式里拒绝', () => {
+    // 首尾帧模式下已经接了首帧，再拖一段视频素材进来就得切到全能参考——
+    // 而切过去会把首帧断掉，这不是「顺手切一下」，得让人自己决定。
+    const target = { ...video('firstLast'), id: 'v' };
+    const doc = makeDoc(
+      [node('src', 'video_source', { kind: 'video', assetId: 'a1' }), node('frame', 'image_source', { kind: 'image', assetId: 'a2' }), target],
+      [edge('e1', 'frame', 'v', 'image', 'start', 'first_frame')],
+    );
+    const plan = planDropConnection(doc, 'src', 'video', target, 'video');
+    // 不自动切模式，也不连：只把「为什么不能连、要怎么才能连」说清楚。
+    expect(plan.switchMode).toBeUndefined();
+    expect(plan.blocked).toContain('首尾帧');
+    expect(plan.blocked).toContain('全能参考');
+  });
+
+  it('文生视频模式：拖视频素材上去会切到全能参考', () => {
+    const target = { ...video('t2v'), id: 'v' };
+    const doc = makeDoc([node('src', 'video_source', { kind: 'video', assetId: 'a1' }), target], []);
+    const plan = planDropConnection(doc, 'src', 'video', target, 'video');
+    expect(plan.port?.key).toBe('referenceVideo');
+    expect(plan.switchMode).toBe('reference');
+  });
+
+  it('拒绝时把真实原因带出来，不含糊成「当前模式不接受」', () => {
+    // 真实原因是「参考视频已经被占着」，跟模式无关：
+    // 含糊成「当前模式下不接受这类素材」会把人引到改模式上，
+    // 而改模式反而会断掉那条旧边。
+    const target = { ...video('t2v'), id: 'v' };
+    const doc = makeDoc(
+      [node('src', 'video_source', { kind: 'video', assetId: 'a1' }), node('old', 'video_source', { kind: 'video', assetId: 'a2' }), target],
+      [edge('e1', 'old', 'v', 'video', 'referenceVideo', 'reference_video')],
+    );
+    const plan = planDropConnection(doc, 'src', 'video', target, 'video');
+    expect(plan.blocked).toContain('只能连接一个来源');
+    expect(plan.switchMode).toBeUndefined();
   });
 
   it('单入端口换源：摘掉旧边再连，不被「只能连接一个来源」拦住', () => {

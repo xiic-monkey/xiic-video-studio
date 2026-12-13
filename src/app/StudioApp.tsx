@@ -15,6 +15,7 @@ import { useBoardStore } from '../stores/boardStore';
 import { useProviderStore } from '../stores/providerStore';
 import { useRunStore } from '../stores/runStore';
 import { useAssetStore } from '../stores/assetStore';
+import { useAssetLibraryStore } from '../stores/assetLibraryStore';
 import { TimelineDrawer } from '../media/TimelineDrawer';
 import { ProductionWorkspace } from '../production/ProductionWorkspace';
 import { ConfirmHost } from '../ui/ConfirmHost';
@@ -53,7 +54,9 @@ export function StudioApp() {
   const assetCount = useAssetStore((state) => state.assets.length);
   const loadAssets = useAssetStore((state) => state.load);
   const [view, setView] = useState<WorkspaceView>('canvas');
-  const [assetOpen, setAssetOpen] = useState(false);
+  const assetOpen = useAssetLibraryStore((state) => state.open);
+  const showAssetLibrary = useAssetLibraryStore((state) => state.show);
+  const closeAssetLibrary = useAssetLibraryStore((state) => state.close);
   const [creating, setCreating] = useState(false);
   const [newBoardName, setNewBoardName] = useState('');
   const [queueOpen, setQueueOpen] = useState(false);
@@ -291,7 +294,7 @@ export function StudioApp() {
           </section>
 
           {/* 素材网格体量大，放进窄侧栏会把导航挤到看不见。改成入口 + 左侧抽屉。 */}
-          <button type="button" className="rail-entry" onClick={() => setAssetOpen(true)}>
+          <button type="button" className="rail-entry" onClick={() => showAssetLibrary()}>
             <Images size={13} />
             <span>资产库</span>
             <span className="studio-badge">{assetCount}</span>
@@ -333,12 +336,12 @@ export function StudioApp() {
       {/* 资产库抽屉：贴左侧展开，Esc 或点遮罩关闭，焦点行为与其它弹窗一致。 */}
       <Dialog
         open={assetOpen}
-        onClose={() => setAssetOpen(false)}
+        onClose={closeAssetLibrary}
         placement="left"
         label="资产库"
         className="asset-drawer"
       >
-        <AssetLibrary projectId={currentProjectId ?? undefined} onClose={() => setAssetOpen(false)} />
+        <AssetLibrary projectId={currentProjectId ?? undefined} onClose={closeAssetLibrary} />
       </Dialog>
 
       {/* 导入对话框挂在应用壳上：导入完成后画布会替换项目库，对话框留在壳里才能继续展示告警。 */}

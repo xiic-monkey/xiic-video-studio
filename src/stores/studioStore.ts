@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { BoardDoc, StudioProject } from '../domain/types';
+import type { BoardDoc, StudioProject, StyleGuide } from '../domain/types';
 import {
   deleteBoard as deleteBoardCommand,
   deleteStudioProject,
@@ -65,6 +65,13 @@ interface StudioState {
   removeBoard(boardId: string): Promise<void>;
   /** 删除项目及其全部画布、制作数据与资产关联。 */
   removeProject(projectId: string): Promise<void>;
+  /**
+   * 改项目的风格设置。
+   *
+   * 版本号每次 +1：缓存键里含 styleGuideVersion，风格一改，
+   * 已经跑过的节点就该被判成「结果已过期」，而不是继续用旧风格的产物。
+   */
+  updateStyleGuide(patch: Partial<StyleGuide>): Promise<void>;
   openLegacyImport(): void;
   closeLegacyImport(): void;
   setError(message?: string): void;
@@ -201,6 +208,25 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       error: undefined,
     });
     writeLastOpened({ projectId: nextProjectId, boardId: currentBoardId });
+  },
+
+  /**
+   * 改项目的风格设置。
+   *
+   * 版本号每次 +1：缓存键里含 styleGuideVersion，风格一改，
+   * 已经跑过的节点就该被判成「结果已过期」，而不是继续用旧风格的产物。
+   */
+  async updateStyleGuide(patch) {
+    const state = get();
+    const project = state.projects.find((item) => item.id === state.currentProjectId);
+    if (!project) return;
+    const next: StudioProject = {
+      ...project,
+      styleGuide: { ...project.styleGuide, ...patch, version: project.styleGuide.version + 1 },
+      updatedAt: new Date().toISOString(),
+    };
+    await saveStudioProject(next);
+    set({ projects: state.projects.map((item) => (item.id === next.id ? next : item)) });
   },
 
   openLegacyImport() {

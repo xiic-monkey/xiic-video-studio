@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatLocationProfile, parseLocationProfile } from './locationProfile';
+import { formatLocationProfile, locationBlocks, parseLocationProfile, pickLocationBlock } from './locationProfile';
 
 describe('location profile', () => {
   it('parses the locations out of the model output', () => {
@@ -49,5 +49,37 @@ describe('location profile', () => {
 
   it('says so when the chapter has no location', () => {
     expect(formatLocationProfile({ locations: [] })).toBe('原文里没有出现拍摄地点。');
+  });
+});
+
+describe('环境档案按地点取段', () => {
+  const profile = formatLocationProfile({
+    locations: [
+      { name: '暗房', description: '地下室，只有红灯', states: ['夜晚，雨'], evidence: ['她推开暗房的门。'] },
+      { name: '街口', description: '便利店招牌在闪', states: [], evidence: [] },
+    ],
+  });
+
+  it('把档案切成地点段落', () => {
+    const blocks = locationBlocks(profile);
+    expect(blocks.map((block) => block.name)).toEqual(['暗房', '街口']);
+    expect(blocks[0].text).toContain('空间：地下室，只有红灯');
+  });
+
+  it('取出来的一段不含原文佐证：那是给人核对的引文，不该进画面', () => {
+    const block = pickLocationBlock(profile, '暗房');
+    expect(block?.text).toContain('地点：暗房');
+    expect(block?.text).toContain('空间：地下室，只有红灯');
+    expect(block?.text).not.toContain('原文佐证');
+    expect(block?.text).not.toContain('她推开暗房的门。');
+  });
+
+  it('找不到地点时返回 undefined，不猜', () => {
+    expect(pickLocationBlock(profile, '天台')).toBeUndefined();
+    expect(pickLocationBlock(profile, '  ')).toBeUndefined();
+  });
+
+  it('不是「地点：」开头的结构化档案就不认', () => {
+    expect(locationBlocks('地下室，只有红灯，晾衣绳横在头顶')).toEqual([]);
   });
 });

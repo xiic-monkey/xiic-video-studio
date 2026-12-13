@@ -16,6 +16,34 @@ const LEGACY_SOURCE_TYPE: Record<string, string> = {
   mediaSource: 'image_source',
 };
 
+/**
+ * 被删掉的节点类型 → 替代节点类型。
+ *
+ * - 分镜九宫格：一次画 9/16 格小图，分辨率低、还不能单独用，
+ *   改成普通图片节点，一镜一张地出。
+ * - 重绘 / 改图：它的能力就是「图片节点接一张参考图」，
+ *   改成图片节点，「只改哪里」写进提示词。
+ *
+ * 两者的端口名与图片节点完全一致（prompt / references → image），
+ * 所以连线不用重接。
+ */
+const REMOVED_NODE_TYPE: Record<string, string> = {
+  storyboard: 'image',
+  redraw: 'image',
+};
+
+/** 重绘节点的「修改要求」并进提示词，别让旧画板丢掉这条信息。 */
+function mergeRedrawNote(data: Record<string, unknown>): Record<string, unknown> {
+  const note = String(data.note ?? '').trim();
+  const prompt = String(data.prompt ?? '').trim();
+  if (!note) return data;
+  return {
+    ...data,
+    note: '',
+    prompt: prompt ? `${prompt}；${note}` : note,
+  };
+}
+
 function legacyKind(node: BoardNode): 'image' | 'video' | 'audio' {
   const kind = String(node.data.kind ?? 'image');
   if (kind === 'video' || kind === 'audio') return kind;
@@ -26,6 +54,17 @@ export function migrateBoard(doc: BoardDoc): BoardDoc {
   const remap = new Map<string, string>();
   const nodes: Record<string, BoardNode> = {};
   for (const [id, node] of Object.entries(doc.nodes)) {
+    const removed = REMOVED_NODE_TYPE[node.type];
+    if (removed) {
+      remap.set(id, removed);
+      nodes[id] = {
+        ...node,
+        type: removed,
+        typeVersion: 1,
+        data: node.type === 'redraw' ? mergeRedrawNote(node.data) : node.data,
+      };
+      continue;
+    }
     const target = LEGACY_SOURCE_TYPE[node.type];
     if (!target) {
       nodes[id] = node;
@@ -49,7 +88,7 @@ export function migrateBoard(doc: BoardDoc): BoardDoc {
       edges[id] = edge;
       continue;
     }
-    // 端口名从 output 改成素材类型本身（image / video / audio）。
+    // 素材节点的源端口名从 output 改成素材类型本身（image / video / audio）。
     const sourcePortKey = sourceNodeKindFor(newType) ?? 'image';
     const sourceDef = getNodeDefinition(newType);
     const targetDef = getNodeDefinition(doc.nodes[edge.target]?.type ?? '');

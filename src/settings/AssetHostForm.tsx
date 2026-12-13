@@ -86,7 +86,7 @@ export function AssetHostForm() {
             <span>Secret Key {assetHost?.hasCredentials ? '（已保存，留空不修改）' : ''}</span>
             <input type="password" autoComplete="off" value={secretKey} onChange={(event) => setSecretKey(event.target.value)} />
           </label>
-          <p className="inspector-note">桶必须允许公开读取，H3 才能拉取素材。密钥只写入系统钥匙串，不进入项目与日志。</p>
+          <p className="inspector-note">桶必须允许公开读取，H3 才能拉取素材。密钥只写入本机数据库，不进入项目与日志。</p>
         </>
       )}
 

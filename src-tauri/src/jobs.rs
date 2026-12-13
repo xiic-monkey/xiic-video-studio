@@ -331,12 +331,12 @@ fn resume_pending_inner(app: AppHandle, state: &AppState) -> usize {
         let key_ref = match request.route.as_ref() {
             Some(route) => route.key_ref.clone(),
             // 老任务没有路由信息：回落到供应商默认 Key。
-            None => match crate::provider_credential(&provider_id) {
+            None => match crate::provider_credential(state, &provider_id) {
                 Ok(Some(key)) => key,
                 _ => continue,
             },
         };
-        let key = match crate::provider_key_secret(&key_ref) {
+        let key = match crate::provider_key_secret(state, &key_ref) {
             Some(key) => key,
             None => continue,
         };

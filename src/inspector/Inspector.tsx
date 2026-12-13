@@ -8,6 +8,8 @@ import { catalogCapability } from '../domain/providers/catalog';
 import type { FieldDef } from '../domain/nodes/types';
 import { nodeIssues } from '../domain/graph/validate';
 import { selectedAssetOf } from '../domain/graph/cacheKey';
+import { placeCopy } from '../domain/graph/placement';
+import { measuredSizes } from '../canvas/mapping';
 import { assetThumbUrl, selectRunCandidate, splitSheet } from '../services/tauri';
 import { useBoardStore } from '../stores/boardStore';
 import { useProviderStore } from '../stores/providerStore';
@@ -23,16 +25,20 @@ import { nodeCategoryLabel } from '../domain/production/labels';
 import { PromptSection } from './PromptSection';
 import { FieldEditor, type FieldChangeOptions } from './FieldEditor';
 import { MaskEditor } from './MaskEditor';
+import { NodeStylePicker } from '../ui/NodeStylePicker';
+import { styleSlotsOf } from '../domain/prompts/compose';
+import { findStylePack } from '../domain/prompts/stylePresets';
+import type { StyleSlot } from '../domain/prompts/stylePresets';
 import { ReferencePicker } from './ReferencePicker';
 import { RunHistory } from './RunHistory';
 import {
-  candidateKind,
   capabilityForNode,
   capabilityLabel,
   modelChoices,
   promptPreview,
-  pruneCommandsForMode,
 } from './model';
+import { candidateKind } from '../domain/nodes/candidate';
+import { type VideoMode } from '../domain/nodes/definitions';
 
 export function Inspector() {
   const board = useBoardStore((state) => state.board);
@@ -67,14 +73,16 @@ export function Inspector() {
     () => (board && node ? nodeIssues(board, node.id, { providers: profiles, styleGuide: project?.styleGuide }) : []),
     [board, node, project, profiles],
   );
-  const promptable = node ? ['text', 'script', 'chapter_script', 'character_profile', 'location_profile', 'location_variant', 'shot_breakdown', 'shot_prompt', 'image', 'video', 'audio'].includes(node.type) : false;
+  const promptable = node ? ['text', 'script', 'chapter_script', 'character_profile', 'location_profile', 'location_variant', 'shot_breakdown', 'shot_prompt', 'image', 'video', 'audio', 'scene', 'scene_cast'].includes(node.type) : false;
+  // 预览要带上能力：图片与视频对同一风格的写法不同，
+  // 预览不带能力就等于用户看到的和真正发出去的措辞不一样。
+  const capability = board && node ? capabilityForNode(board, node) : undefined;
   const preview = useMemo(
-    () => (node && promptable ? promptPreview(node, project?.styleGuide) : undefined),
-    [node, promptable, project],
+    () => (node && promptable ? promptPreview(node, project?.styleGuide, board ?? undefined, capability) : undefined),
+    [node, promptable, project, board, capability],
   );
   const hasKeys = useProviderStore((state) => state.hasKeys);
   const openSettings = useProviderStore((state) => state.openSettings);
-  const capability = board && node ? capabilityForNode(board, node) : undefined;
   const choices = useMemo(
     () => (capability ? modelChoices(profiles, capability) : []),
     [profiles, capability],
@@ -166,11 +174,22 @@ export function Inspector() {
   const activeNode = node;
   const activeDef = def;
 
+  /**
+   * 风格槽位只对出图的节点有意义：
+   * 剧本、拆镜这类文本节点不吃画面风格，塞进去只是给模型添乱。
+   */
+  const styleCapable = Boolean(capability && (capability.startsWith('image.') || capability.startsWith('video.')));
+  const styleSlots = styleSlotsOf(activeNode);
+  const projectPackLabel = findStylePack(project?.styleGuide?.presetId ?? '')?.label;
+  const promptLimit = selectedChoice && capability
+    ? catalogCapability(selectedChoice.modelId, capability)?.maxPromptChars
+    : undefined;
+
   function updateField(field: FieldDef, value: unknown, options: FieldChangeOptions) {
     if (activeNode.type === 'video' && field.key === 'mode') {
-      const mode = value as 't2v' | 'firstLast' | 'reference';
-      const commands = board ? pruneCommandsForMode(board, activeNode.id, mode) : [];
-      if (commands.length) useBoardStore.getState().applyMany(commands);
+      // 切模式会断掉新模式不收的连线：这条命令把两件事做在一起，
+      // 撤销一次就回到切换前。
+      useBoardStore.getState().apply({ type: 'setVideoMode', nodeId: activeNode.id, mode: value as VideoMode });
       return;
     }
     if (activeNode.type === 'video' && field.key === 'tier') {
@@ -196,7 +215,11 @@ export function Inspector() {
   }
 
   function duplicateNode() {
-    const copy = createNode(activeNode.type, { x: activeNode.position.x + 40, y: activeNode.position.y + 40 }, activeNode.data);
+    const board = useBoardStore.getState().board;
+    if (!board) return;
+    // 副本落在原节点右边：原来固定 +40/+40，卡片宽 264，
+    // 副本有一大半压在原节点上，看着像没复制。
+    const copy = createNode(activeNode.type, placeCopy(board, activeNode.id, measuredSizes()), activeNode.data);
     useBoardStore.getState().apply({ type: 'addNode', node: copy });
     useBoardStore.getState().select(copy.id);
   }
@@ -215,6 +238,31 @@ export function Inspector() {
       patch: locked
         ? { promptLocked: false, promptOverride: '' }
         : { promptLocked: true, promptOverride: preview.text },
+    });
+  }
+
+  /**
+   * 改一个槽位的预设。
+   *
+   * 同一个槽位再选就是替换而不是追加：槽内互斥是这套设计的地基，
+   * 自由叠加出来的提示词是互相矛盾的。
+   */
+  function setStyleSlot(slot: StyleSlot, presetId: string | undefined) {
+    const next = { ...styleSlotsOf(activeNode) };
+    if (presetId) next[slot] = presetId;
+    else delete next[slot];
+    useBoardStore.getState().apply({
+      type: 'setNodeData',
+      nodeId: activeNode.id,
+      patch: { styleSlots: next },
+    });
+  }
+
+  function applyNegativePreset(text: string) {
+    useBoardStore.getState().apply({
+      type: 'setNodeData',
+      nodeId: activeNode.id,
+      patch: { negative: text },
     });
   }
 
@@ -308,8 +356,19 @@ export function Inspector() {
         />
       )}
 
+      {styleCapable && (
+        <InspectorSection title="风格预设" defaultOpen>
+          <NodeStylePicker
+            slots={styleSlots}
+            projectPackLabel={projectPackLabel}
+            onChange={setStyleSlot}
+            onNegative={applyNegativePreset}
+          />
+        </InspectorSection>
+      )}
+
       {preview && (
-        <PromptSection node={node} preview={preview} onToggleLock={togglePromptLock} />
+        <PromptSection node={node} preview={preview} limit={promptLimit} onToggleLock={togglePromptLock} />
       )}
 
       {/*

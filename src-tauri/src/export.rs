@@ -187,7 +187,7 @@ const REDACTED_SECRET_VALUE: &str = "<已脱敏的密钥>";
 
 /// 把包里出现的**真实密钥值**逐字抹掉。
 ///
-/// 精确抹除，不靠形态猜测：直接用钥匙串里的真实值去替换，所以不会误伤用户正文。
+/// 精确抹除，不靠形态猜测：直接用密钥库里的真实值去替换，所以不会误伤用户正文。
 fn redact_secret_values(value: &mut Value, secrets: &[String]) {
     match value {
         Value::String(text) => {
@@ -215,51 +215,12 @@ fn redact_secret_values(value: &mut Value, secrets: &[String]) {
     }
 }
 
-/// 收集钥匙串里所有可能残留在导出包中的密钥值。
+/// 收集密钥表里所有可能残留在导出包中的密钥值。
 ///
-/// 读不到就跳过：钥匙串不可用不该让导出失败。
+/// 读不到就跳过：密钥表不可用不该让导出失败。
 fn secret_values(connection: &Connection, state: &AppState) -> Vec<String> {
-    let mut secrets: Vec<String> = Vec::new();
-    let profiles: Vec<Value> = {
-        let Ok(mut statement) = connection.prepare("SELECT payload FROM provider_profiles") else {
-            return Vec::new();
-        };
-        let rows = match statement.query_map([], |row| row.get::<_, String>(0)) {
-            Ok(rows) => rows,
-            Err(_) => return Vec::new(),
-        };
-        rows.filter_map(|row| row.ok())
-            .filter_map(|payload| serde_json::from_str::<Value>(&payload).ok())
-            .collect()
-    };
-    for profile in profiles {
-        let Some(provider_id) = profile.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        // 旧版 profile：单个密钥，账户名就是 provider/{id}。
-        if let Ok(Some(key)) = crate::provider_credential(provider_id) {
-            secrets.push(key);
-        }
-        // 新版 profile：每个 Key 一个账户 provider/{id}/key/{keyId}，一个都不能漏。
-        if let Some(keys) = profile.get("keys").and_then(Value::as_array) {
-            for key in keys {
-                let key_id = key.get("id").and_then(Value::as_str).unwrap_or("");
-                let key_ref = key
-                    .get("keyRef")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                let resolved = if key_ref.is_empty() {
-                    format!("provider/{provider_id}/key/{key_id}")
-                } else {
-                    key_ref.to_string()
-                };
-                if let Some(secret) = crate::provider_key_secret(&resolved) {
-                    secrets.push(secret);
-                }
-            }
-        }
-    }
+    let mut secrets: Vec<String> = crate::secrets::all_values(connection);
+    // 素材外链的密钥不在供应商表里，但同样可能残留在错误体里。
     secrets.extend(crate::asset_host_secrets(state));
     secrets.retain(|value| value.trim().len() >= 8);
     secrets
@@ -469,7 +430,7 @@ pub fn export_project(
     let mut package = {
         let connection = db::open(&db_path)?;
         let mut package = build_package(&connection, project_id)?;
-        // 精确抹掉钥匙串里的真实密钥值：修复前落库的供应商错误体可能还带着
+        // 精确抹掉密钥库里的真实密钥值：修复前落库的供应商错误体可能还带着
         // 用户自己的 Key（供应商的 401 响应常把 Key 原样回显）。
         let secrets = secret_values(&connection, state);
         redact_secret_values(&mut package, &secrets);
@@ -746,7 +707,7 @@ mod tests {
 
     /// 精确脱敏：把包里出现的**真实密钥值**逐字抹掉。
     ///
-    /// 这里不走钥匙串（单测环境没有钥匙串），直接喂已知密钥值，
+    /// 这里不走密钥库（单测环境没有数据库），直接喂已知密钥值，
     /// 验证替换发生在所有字符串值上，且不误伤无关文案。
     #[test]
     fn real_secret_values_are_redacted_from_every_string() {

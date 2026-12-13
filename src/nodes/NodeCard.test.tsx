@@ -94,6 +94,27 @@ describe('环境变体节点卡片', () => {
   });
 });
 
+describe('场景设定图节点卡片', () => {
+  it('显示地点、版式、画幅与状态', () => {
+    renderCard({ locationName: '暗房', layout: 'angles', state: '夜晚·雨', size: '1536x1024', prompt: '地下室，只有红灯' }, 'scene');
+    expect(screen.getByText('场景设定图')).toBeTruthy();
+    expect(screen.getByText('暗房')).toBeTruthy();
+    expect(screen.getByText('四视角')).toBeTruthy();
+    expect(screen.getByText('横版')).toBeTruthy();
+    expect(screen.getByText('夜晚·雨')).toBeTruthy();
+  });
+});
+
+describe('场景角色合成节点卡片', () => {
+  it('显示地点、画幅与画面要求', () => {
+    renderCard({ locationName: '暗房', size: '1536x1024', prompt: '她站在红灯下' }, 'scene_cast');
+    expect(screen.getByText('场景角色合成')).toBeTruthy();
+    expect(screen.getByText('暗房')).toBeTruthy();
+    expect(screen.getByText('横版')).toBeTruthy();
+    expect(screen.getByText('她站在红灯下')).toBeTruthy();
+  });
+});
+
 describe('造型变体节点卡片', () => {
   it('显示变体类型与版式', () => {
     renderCard({ variant: 'outfit', note: '婚纱', layout: 'landscape' }, 'variant');
@@ -176,5 +197,20 @@ describe('视频翻配节点卡片', () => {
   it('还没翻配时给出提示，而不是空白卡片', () => {
     renderCard({}, 'dub');
     expect(screen.getByText('待翻配')).toBeTruthy();
+  });
+});
+
+describe('视频节点的端口提示', () => {
+  it('当前模式不收的端口写清楚它要什么模式', () => {
+    // 只标灰的话，用户只会看到「连不上」，不知道差在哪一步。
+    renderCard({ mode: 't2v' }, 'video');
+    // 参考图 / 参考视频 / 参考音频三个端口都属于全能参考。
+    expect(screen.getAllByText('需「全能参考」').length).toBe(3);
+    expect(screen.getAllByText('需「首尾帧」').length).toBe(2);
+  });
+
+  it('参考图空着时告诉用户可以从出图节点拖', () => {
+    renderCard({ mode: 'reference' }, 'video');
+    expect(screen.getByText('出图节点或素材')).toBeTruthy();
   });
 });

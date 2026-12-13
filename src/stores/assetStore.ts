@@ -13,6 +13,13 @@ interface AssetState {
   refresh(): Promise<void>;
   /** 素材已从库里移除时本地同步，避免整表重载。 */
   remove(assetId: string): void;
+  /**
+   * 新素材入库时增量插入。
+   *
+   * 生成结果一落盘就要出现在资产库里：以前只在切项目时整表加载，
+   * 跑完一轮素材还是列表里的旧样子，看着像「产物没进库」。
+   */
+  upsert(asset: AssetRef): void;
 }
 
 /**
@@ -54,5 +61,20 @@ export const useAssetStore = create<AssetState>((set, get) => ({
 
   remove(assetId) {
     set((state) => ({ assets: state.assets.filter((item) => item.id !== assetId) }));
+  },
+
+  upsert(asset) {
+    set((state) => {
+      // 别的项目的素材不进当前项目的库。
+      const owner = asset.provenance?.projectId;
+      if (state.projectId && owner && owner !== state.projectId) return state;
+      const exists = state.assets.some((item) => item.id === asset.id);
+      if (exists) {
+        return {
+          assets: state.assets.map((item) => (item.id === asset.id ? asset : item)),
+        };
+      }
+      return { assets: [asset, ...state.assets] };
+    });
   },
 }));

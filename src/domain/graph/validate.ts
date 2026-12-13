@@ -1,4 +1,4 @@
-import { edgeRoleFor, getNodeDefinition, visibleInputPorts } from '../nodes/definitions';
+import { edgeRoleFor, getNodeDefinition, VIDEO_PORT_MODE, videoModeOf, visibleInputPorts } from '../nodes/definitions';
 import type { Issue, NodeContext } from '../nodes/types';
 import type { BoardDoc, BoardEdge, BoardNode, DataType } from '../types';
 import { topoSort } from './topo';
@@ -137,9 +137,11 @@ function validateRequiredInputs(doc: BoardDoc, node: BoardNode): Issue[] {
 function validateVideoMode(doc: BoardDoc, node: BoardNode): Issue[] {
   if (node.type !== 'video') return [];
   const inbound = Object.values(doc.edges).filter((item) => item.target === node.id);
-  const hasFrame = inbound.some((item) => item.targetPort === 'start' || item.targetPort === 'end');
-  const hasReference = inbound.some((item) => ['references', 'referenceVideo', 'referenceAudio'].includes(item.targetPort));
-  const mode = String(node.data.mode ?? 't2v');
+  // 首帧 / 参考素材都从端口表推导：表里加了新端口，这里自动跟上。
+  // 写死端口名的话，加了端口就会漏判——「连得上却跑不了」的节点就是这么来的。
+  const hasFrame = inbound.some((item) => VIDEO_PORT_MODE[item.targetPort] === 'firstLast');
+  const hasReference = inbound.some((item) => VIDEO_PORT_MODE[item.targetPort] === 'reference');
+  const mode = videoModeOf(node);
   const issues: Issue[] = [];
   // 端口可见性由 visibleInputPorts 管：当前模式不接受的端口拖线过去会被
   // GRAPH_PORT_HIDDEN 拦下。下面的模式冲突检查是第二道防线，专门兜住
