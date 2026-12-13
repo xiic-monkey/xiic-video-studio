@@ -14,8 +14,8 @@
 //! 提交端点返回 200 与 id（不是火山方舟那种 202），轮询地址在同一个
 //! `/contents/generations/tasks/{id}` 下。
 use super::{
-    join_path, read_json, AdapterResult, AppError, AssetPayload, CapabilityRequest, JobStatus,
-    ModelConfig, ProviderRuntime,
+    join_path, prompt_with_negative, read_json, AdapterResult, AppError, AssetPayload,
+    CapabilityRequest, JobStatus, ModelConfig, ProviderRuntime,
 };
 use serde_json::{json, Value};
 
@@ -44,7 +44,7 @@ pub async fn execute(
         .unwrap_or_else(|| DEFAULT_SUBMIT_PATH.to_string());
 
     // content 第一项是文本提示词，其后按输入顺序追加图片/视频/音频。
-    let mut content = vec![json!({ "type": "text", "text": request.prompt })];
+    let mut content = vec![json!({ "type": "text", "text": prompt_with_negative(request) })];
     let mut has_frame = false;
     let mut has_reference = false;
     for input in &request.inputs {

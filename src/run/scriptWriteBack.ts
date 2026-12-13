@@ -43,6 +43,23 @@ function targetNode(run: RunRecord): BoardNode | undefined {
 }
 
 /**
+ * 文本节点的运行结果回填。
+ *
+ * 结果写到「生成结果」字段，不覆盖提示词：提示词是这次运行的输入，
+ * 被结果冲掉就等于把输入和输出搅在一起。
+ */
+export async function applyTextOutput(run: RunRecord): Promise<void> {
+  if (run.status !== 'succeeded') return;
+  const node = targetNode(run);
+  if (!node || node.type !== 'text') return;
+  const text = await runText(run);
+  if (!text) return;
+  const output = text.trim();
+  if (!output || output === String(node.data.output ?? '')) return;
+  useBoardStore.getState().apply({ type: 'setNodeData', nodeId: node.id, patch: { output } }, { history: false });
+}
+
+/**
  * 剧本节点的运行结果回填。
  *
  * 剧本节点的输出就是它自己写着的正文与节拍，所以模型跑完后要把结果写回节点，
@@ -222,7 +239,8 @@ export async function applyNodeOutput(run: RunRecord): Promise<void> {
   if (run.status !== 'succeeded') return;
   const node = targetNode(run);
   if (!node) return;
-  if (node.type === 'script') await applyScriptOutput(run);
+  if (node.type === 'text') await applyTextOutput(run);
+  else if (node.type === 'script') await applyScriptOutput(run);
   else if (node.type === 'chapter_script') await applyChapterScriptOutput(run);
   else if (node.type === 'character_profile') await applyCharacterProfileOutput(run);
   else if (node.type === 'location_profile') await applyLocationProfileOutput(run);

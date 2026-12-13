@@ -21,7 +21,12 @@ const BUSINESS_IMAGE_NODES = new Set([
   'character', 'expression', 'variant', 'turnaround', 'coverage', 'scene', 'scene_cast', 'continuity',
 ]);
 
-/** 永远走图片编辑的节点：局部重绘需要源图 + 蒙版。 */
+/**
+ * 永远走图片编辑的节点：局部重绘需要源图 + 蒙版。
+ *
+ * 能力本身写在节点定义里（definitions 的 actions[].capability），
+ * 这里只说明为什么它不能像别的图片节点那样动态判断。
+ */
 const EDIT_ONLY_NODES = new Set(['inpaint']);
 
 /**
@@ -112,18 +117,6 @@ export function providerKeysUnavailable(providerName: string, keys: ProviderKey[
 }
 
 export function runCapability(doc: BoardDoc, node: BoardNode): string | undefined {
-  if (node.type === 'text') return 'text.chat';
-  if (node.type === 'script') return 'text.chat';
-  if (node.type === 'chapter_script') return 'text.chat';
-  if (node.type === 'character_profile') return 'text.chat';
-  if (node.type === 'location_profile') return 'text.chat';
-  if (node.type === 'location_variant') return 'text.chat';
-  if (node.type === 'shot_breakdown') return 'text.chat';
-  if (node.type === 'shot_prompt') return 'text.chat';
-  if (node.type === 'audio') return 'audio.tts';
-  if (node.type === 'video') return 'video.generate';
-  if (node.type === 'upscale') return 'video.upscale';
-  if (node.type === 'dub') return 'video.dub';
   if (EDIT_ONLY_NODES.has(node.type)) return 'image.edit';
   if (BUSINESS_IMAGE_NODES.has(node.type) || node.type === 'image') {
     // 连了参考图就按图生图处理。
@@ -138,7 +131,10 @@ export function runCapability(doc: BoardDoc, node: BoardNode): string | undefine
     });
     return edited ? 'image.edit' : 'image.generate';
   }
-  return undefined;
+  // 其余节点的能力由节点定义自己声明（definitions 里的 actions[].capability）。
+  // 这里不再抄一份：两份清单迟早漂移，漂移的表现是「界面显示一个能力、
+  // 运行用另一个能力」。
+  return getNodeDefinition(node.type)?.actions[0]?.capability;
 }
 
 /**

@@ -95,6 +95,7 @@
   --edge-video-clip: #b3603f;
   --edge-audio: #17897c;
   --edge-timeline: #6b737b;
+  --edge-negative: #b3603f;
 }
 
 * { box-sizing: border-box; }

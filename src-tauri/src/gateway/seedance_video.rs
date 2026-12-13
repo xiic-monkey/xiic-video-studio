@@ -6,8 +6,8 @@
 //! `image_url`（reference_image / first_frame / last_frame）、
 //! `video_url`（reference_video）、`audio_url`（reference_audio）。
 use super::{
-    join_path, read_json, AdapterResult, AppError, AssetPayload, CapabilityRequest, JobStatus,
-    ModelConfig, ProviderRuntime,
+    join_path, prompt_with_negative, read_json, AdapterResult, AppError, AssetPayload,
+    CapabilityRequest, JobStatus, ModelConfig, ProviderRuntime,
 };
 use serde_json::{json, Value};
 
@@ -53,7 +53,7 @@ pub async fn execute(
     let options = options(model);
 
     // content 第一项必须是文本提示词，其后按输入顺序追加图片/视频/音频。
-    let mut content = vec![json!({ "type": "text", "text": request.prompt })];
+    let mut content = vec![json!({ "type": "text", "text": prompt_with_negative(request) })];
     let mut has_frame = false;
     let mut has_image = false;
     let mut has_video = false;

@@ -1,6 +1,6 @@
 use super::{
-    api_url, join_path, map_reqwest, read_json, AdapterResult, AppError, AssetPayload,
-    CapabilityRequest, ProviderRuntime,
+    api_url, join_path, map_reqwest, prompt_with_negative, read_json, AdapterResult, AppError,
+    AssetPayload, CapabilityRequest, ProviderRuntime,
 };
 use base64::Engine;
 use serde_json::{json, Value};
@@ -77,7 +77,7 @@ pub async fn chat(
     if !system.is_empty() {
         messages.push(json!({ "role": "system", "content": system }));
     }
-    messages.push(json!({ "role": "user", "content": request.prompt }));
+    messages.push(json!({ "role": "user", "content": prompt_with_negative(request) }));
     let mut body = json!({
         "model": request.model,
         "messages": messages,
@@ -120,7 +120,7 @@ pub async fn image_generate(
     let size = request.params.get("size").and_then(Value::as_str).unwrap_or("1024x1536");
     let mut payload = json!({
         "model": request.model,
-        "prompt": request.prompt,
+        "prompt": prompt_with_negative(request),
         "n": count,
         "size": size
     });
@@ -168,7 +168,7 @@ pub async fn image_edit(
     }
     let mut form = reqwest::multipart::Form::new()
         .text("model", request.model.clone())
-        .text("prompt", request.prompt.clone())
+        .text("prompt", prompt_with_negative(request))
         .text("n", request.params.get("count").and_then(Value::as_u64).unwrap_or(1).to_string())
         .text("size", request.params.get("size").and_then(Value::as_str).unwrap_or("1024x1536").to_string());
     for (key, value) in image_extra_fields(request) {
@@ -316,6 +316,26 @@ mod tests {
         assert_eq!(result.status, "succeeded");
         assert_eq!(result.outputs[0].kind, "text");
         assert_eq!(result.outputs[0].data.as_deref(), Some("第一场：雨夜"));
+    }
+
+    /// 负向约束必须真的进到请求体里，否则用户写的约束等于没写。
+    #[tokio::test]
+    async fn chat_sends_the_negative_constraint() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(body_string_contains("避免出现：字幕、水印"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{ "message": { "content": "ok" } }]
+            })))
+            .mount(&server)
+            .await;
+        let mut req = request("text.chat");
+        req.negative = Some("字幕、水印".to_string());
+        let result = chat(&reqwest::Client::new(), &runtime(&server.uri()), &req)
+            .await
+            .expect("chat");
+        assert_eq!(result.outputs[0].data.as_deref(), Some("ok"));
     }
 
     #[tokio::test]

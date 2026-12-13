@@ -81,6 +81,8 @@ export interface TextNodeData {
   prompt: string;
   system: string;
   mode: 'generate' | 'rewrite';
+  /** 运行结果：模型产出的一段文本。 */
+  output?: string;
   providerId?: string;
   model?: string;
 }

@@ -1,6 +1,6 @@
 use super::{
-    api_url, map_reqwest, read_json, AdapterResult, AppError, AssetPayload, CapabilityRequest,
-    ProviderRuntime,
+    api_url, map_reqwest, prompt_with_negative, read_json, AdapterResult, AppError, AssetPayload,
+    CapabilityRequest, ProviderRuntime,
 };
 use serde_json::{json, Value};
 
@@ -22,7 +22,7 @@ pub async fn execute(
     let mut body = json!({
         "model": request.model,
         "max_tokens": max_tokens,
-        "messages": [{ "role": "user", "content": request.prompt }]
+        "messages": [{ "role": "user", "content": prompt_with_negative(request) }]
     });
     // system 为空时不下发该字段。
     if !system.is_empty() {

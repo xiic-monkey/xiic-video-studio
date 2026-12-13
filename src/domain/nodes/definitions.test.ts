@@ -53,7 +53,7 @@ describe('node definitions', () => {
     expect(node.data).toMatchObject({ layout: 'landscape', background: 'white' });
     const def = getNodeDefinition('character')!;
     expect(def.actions[0].capability).toBe('image.generate');
-    expect(def.inputs.map((port) => port.key)).toEqual(['prompt', 'references']);
+    expect(def.inputs.map((port) => port.key)).toEqual(['prompt', 'references', 'negative']);
   });
 
   it('defines the chapter script node as a text node that reads an upstream chapter', () => {
@@ -119,7 +119,10 @@ describe('node definitions', () => {
       ['shots', 'text', undefined],
       ['profiles', 'text', true],
     ]);
-    expect(def.outputs.map((port) => [port.key, port.dataType])).toEqual([['prompt', 'text']]);
+    expect(def.outputs.map((port) => [port.key, port.dataType])).toEqual([
+      ['prompt', 'text'],
+      ['negative', 'text'],
+    ]);
     const node = createNode('shot_prompt', { x: 0, y: 0 });
     expect(node.data).toMatchObject({ shotIndex: 0, prompt: '', output: '' });
     expect(def.validate(node, { providers: [] })[0]?.severity).toBe('warning');
@@ -130,7 +133,7 @@ describe('node definitions', () => {
     expect(def.title).toBe('场景设定图');
     expect(def.category).toBe('scene');
     expect(def.actions[0].capability).toBe('image.generate');
-    expect(def.inputs.map((port) => port.key)).toEqual(['prompt', 'references']);
+    expect(def.inputs.map((port) => port.key)).toEqual(['prompt', 'references', 'negative']);
     expect(def.outputs.map((port) => [port.key, port.dataType])).toEqual([['image', 'image']]);
     // 设定图有自己的端口名：跟角色三视图对齐，资产库里一眼看出是设定稿。
     expect(def.outputs[0].label).toBe('设定图');
@@ -153,6 +156,7 @@ describe('node definitions', () => {
       ['locationProfile', 'text', true],
       ['characterRefs', 'image', true],
       ['sceneRefs', 'image', true],
+      ['negative', 'text', undefined],
     ]);
     expect(def.outputs.map((port) => [port.key, port.dataType])).toEqual([['image', 'image']]);
     const node = createNode('scene_cast', { x: 0, y: 0 });
@@ -174,7 +178,7 @@ describe('node definitions', () => {
   it('defines the inpaint node as an edit-only node with a required source port', () => {
     const def = getNodeDefinition('inpaint')!;
     expect(def.actions[0].capability).toBe('image.edit');
-    expect(def.inputs.map((port) => port.key)).toEqual(['prompt', 'source']);
+    expect(def.inputs.map((port) => port.key)).toEqual(['prompt', 'source', 'negative']);
     expect(def.inputs[1].required).toBe(true);
     expect(def.inputs[1].role).toBe('source_image');
     expect(createNode('inpaint', { x: 0, y: 0 }).data).toMatchObject({ maskAssetId: '' });
@@ -208,8 +212,8 @@ describe('node definitions', () => {
     const base = createNode('video', { x: 0, y: 0 });
     const firstLast = visibleInputPorts(def, { ...base, data: { ...base.data, mode: 'firstLast' } });
     const reference = visibleInputPorts(def, { ...base, data: { ...base.data, mode: 'reference' } });
-    expect(firstLast.map((port) => port.key)).toEqual(['prompt', 'start', 'end']);
-    expect(reference.map((port) => port.key)).toEqual(['prompt', 'references', 'referenceVideo', 'referenceAudio']);
+    expect(firstLast.map((port) => port.key)).toEqual(['prompt', 'start', 'end', 'negative']);
+    expect(reference.map((port) => port.key)).toEqual(['prompt', 'references', 'referenceVideo', 'referenceAudio', 'negative']);
   });
 
   it('文生视频模式不接受任何素材端口', () => {
@@ -218,7 +222,8 @@ describe('node definitions', () => {
     const def = getNodeDefinition('video')!;
     const base = createNode('video', { x: 0, y: 0 });
     const t2v = visibleInputPorts(def, { ...base, data: { ...base.data, mode: 't2v' } });
-    expect(t2v.map((port) => port.key)).toEqual(['prompt']);
+    // 负向约束是文本不是素材：三种模式都留着，连进来不用切模式。
+    expect(t2v.map((port) => port.key)).toEqual(['prompt', 'negative']);
   });
 
   it('derives edge roles from the target port first', () => {
@@ -244,7 +249,9 @@ describe('node definitions', () => {
     // 写进两个模式会被推导悄悄取到后一个，切模式就会切错。
     const modes = Object.keys(VIDEO_PORTS_BY_MODE) as VideoMode[];
     for (const port of def.inputs) {
-      if (port.key === 'prompt') continue;
+      // 提示词与负向约束三种模式都收：它们是文本不是素材，没有模式冲突，
+      // 连进来也不该触发模式切换。
+      if (port.key === 'prompt' || port.key === 'negative') continue;
       const owners = modes.filter((mode) => VIDEO_PORTS_BY_MODE[mode].includes(port.key));
       expect(owners, port.key).toHaveLength(1);
       expect(VIDEO_PORT_MODE[port.key], port.key).toBe(owners[0]);

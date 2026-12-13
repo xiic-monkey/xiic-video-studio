@@ -16,8 +16,9 @@ function textNode(): NodeDefinition<TextNodeData> {
       { key: 'system', label: '系统提示', type: 'textarea', placeholder: '可留空' },
       { key: 'prompt', label: '提示词', type: 'textarea', placeholder: '输入要生成或改写的文本' },
       { key: 'mode', label: '模式', type: 'select', options: [{ label: '生成', value: 'generate' }, { label: '改写', value: 'rewrite' }] },
+      { key: 'output', label: '生成结果', type: 'textarea', placeholder: '运行后回填；也可以直接手写，连给下游' },
     ],
-    createDefaults: () => ({ prompt: '', system: '', mode: 'generate', providerId: '', model: '' }),
+    createDefaults: () => ({ prompt: '', system: '', mode: 'generate', output: '', providerId: '', model: '' }),
     validate: () => [],
     actions: [{ key: 'generate', label: '生成文本', capability: 'text.chat' }],
   };
@@ -34,6 +35,9 @@ function imageNode(): NodeDefinition<ImageNodeData> {
       // 实际发出去就是又一张参考图。它和 references 的区别只在额度与排序，
       // 不是一个独立的模型能力。
       { key: 'style', label: '风格参考', dataType: 'image', role: 'style_ref' },
+      // 负向约束是文本输入：上游节点（比如镜头提示词组装）算好的负向
+      // 可以直接连过来，不用手抄一遍。
+      { key: 'negative', label: '负向约束', dataType: 'text', role: 'negative' },
     ],
     outputs: [{ key: 'image', label: '图片', dataType: 'image' }],
     fields: [
@@ -77,6 +81,8 @@ function videoNode(): NodeDefinition<VideoNodeDefaults> {
       { key: 'references', label: '参考图', dataType: 'image', role: 'reference_image', multi: true },
       { key: 'referenceVideo', label: '参考视频', dataType: 'video', role: 'reference_video' },
       { key: 'referenceAudio', label: '参考音频', dataType: 'audio', role: 'reference_audio' },
+      // 负向约束是文本输入：上游节点算好的负向可以直接连过来。
+      { key: 'negative', label: '负向约束', dataType: 'text', role: 'negative' },
     ],
     outputs: [{ key: 'video', label: '视频', dataType: 'video' }],
     fields: [
@@ -191,6 +197,9 @@ function audioNode(): NodeDefinition<AudioNodeData> {
     type: 'audio', typeVersion: 1, product: '一段语音：由台词或上游文本合成', title: '音频 / TTS', category: 'audio',
     inputs: [
       { key: 'text', label: '文本', dataType: 'text', role: 'prompt' },
+      // 参考音频（声音克隆）：目录里所有 TTS 模型的 inputTransport 都是空的，
+      // 也就是没有任何一个协议接受素材输入。端口先留着，等有协议支持了再启用；
+      // 现在连上会在运行前被明确拦下（CAP_INPUT_UNSUPPORTED）。
       { key: 'referenceAudio', label: '参考音频', dataType: 'audio', role: 'reference_audio' },
     ],
     outputs: [{ key: 'audio', label: '音频', dataType: 'audio' }],
@@ -215,6 +224,7 @@ function inpaintNode(): NodeDefinition<InpaintNodeData> {
     inputs: [
       { key: 'prompt', label: '重绘要求', dataType: 'text', role: 'prompt' },
       { key: 'source', label: '源图', dataType: 'image', role: 'source_image', required: true },
+      { key: 'negative', label: '负向约束', dataType: 'text', role: 'negative' },
     ],
     outputs: [{ key: 'image', label: '图片', dataType: 'image' }],
     fields: [

@@ -2,8 +2,8 @@
 //!
 //! 协议 `banana-image`：同步协议，提交即返回图片（base64）。
 use super::{
-    join_path, read_json, AdapterResult, AppError, AssetPayload, CapabilityRequest, JobStatus,
-    ModelConfig, ProviderRuntime,
+    join_path, prompt_with_negative, read_json, AdapterResult, AppError, AssetPayload,
+    CapabilityRequest, JobStatus, ModelConfig, ProviderRuntime,
 };
 use serde_json::{json, Value};
 
@@ -18,7 +18,7 @@ pub async fn execute(
     runtime: &ProviderRuntime,
     request: &CapabilityRequest,
 ) -> Result<AdapterResult, AppError> {
-    let mut parts = vec![json!({ "text": request.prompt })];
+    let mut parts = vec![json!({ "text": prompt_with_negative(request) })];
     for input in request.inputs.iter().filter(|item| item.kind == "image") {
         let (mime, data) = inline_image(input)?;
         parts.push(json!({ "inline_data": { "mime_type": mime, "data": data } }));

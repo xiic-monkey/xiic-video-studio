@@ -1,5 +1,6 @@
 import { computeCacheKey, latestSucceededRun, selectedAssetOf } from '../graph/cacheKey';
 import { resolveInlineText, resolveNodeOutput } from '../graph/output';
+import { sha256Json } from '../hash';
 import { getNodeDefinition, videoModeLabel } from '../nodes/definitions';
 import { locationBlocks } from '../nodes/locationProfile';
 import { isMaskNode, maskAssetIdOf } from '../nodes/mask';
@@ -242,6 +243,8 @@ export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps, opt
   const items = inboundAssets(doc, nodeId, deps.runs, deps.assets);
   const variables: Record<string, string> = {};
   const mediaInputs: RunRequestDraft['inputs'] = [];
+  /** 上游节点连过来的负向约束：走负向通道，不混进正向提示词。 */
+  const inheritedNegative: string[] = [];
 
   for (const item of items) {
     if (item.kind === 'text' || item.kind === 'json') {
@@ -264,6 +267,12 @@ export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps, opt
         continue;
       }
       const key = item.edge.targetPort;
+      // 负向端口：内容进负向通道。正向提示词里不重复它，
+      // 否则「不要字幕」这类约束会被当成要画的东西。
+      if (key === 'negative') {
+        inheritedNegative.push(value);
+        continue;
+      }
       variables[key] = variables[key] ? `${variables[key]}\n\n${value}` : value;
       if (key === 'prompt') variables.text = variables.prompt;
       continue;
@@ -281,6 +290,14 @@ export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps, opt
     if (maskAssetId) {
       mediaInputs.push({ role: 'mask', assetId: maskAssetId, kind: 'image', mime: 'image/png' });
     }
+  }
+
+  // 模型一个素材输入都不接受时，连了素材就只能失败。
+  // 目录里所有 TTS 模型的 inputTransport 都是空的：连了参考音频的话，
+  // 后端会一路走到传输层才报「请配置 S3 桶」——方向完全错了。
+  // 这里提前拦下，并把话说清楚。
+  if (limit && limit.inputTransport.length === 0 && mediaInputs.length) {
+    issues.push(error('CAP_INPUT_UNSUPPORTED', `${resolved.modelName} 不接受素材输入，请断开连到它的素材`));
   }
 
   for (const edge of Object.values(doc.edges)) {
@@ -313,6 +330,7 @@ export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps, opt
   // 上游从「提示词」端口接进来时，prompt 与 text 是同一份内容，只能算一次。
   const appendable = Object.keys(variables).filter(
     (key) => key !== 'system'
+      && key !== 'negative'
       && !(key === 'text' && variables.prompt)
       && !(key === 'prompt' && referenced.has('text')),
   );
@@ -336,9 +354,13 @@ export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps, opt
   const snapshot = compileParts(parts, {
     variables,
     styleGuide,
-    negative: composedNegative(node, styleGuide),
+    negative: composedNegative(node, styleGuide, inheritedNegative),
     lockedText: node.data.promptLocked ? String(node.data.promptOverride ?? '') : undefined,
   });
+  // 节点规范的版本号：规范文本变了，号就变了。
+  // 它不进缓存键——规范升级不该让整块画布判过期、逼用户重新生成花钱；
+  // 它只用来在命中旧结果时提醒用户「规范已更新，要不要重新生成」。
+  snapshot.templateVersion = instruction ? sha256Json(instruction) : '';
 
   if (snapshot.missingVariables?.length) {
     issues.push(error('PROMPT_MISSING_VARIABLE', `提示词变量没有来源：${snapshot.missingVariables.join('、')}`));
@@ -347,8 +369,19 @@ export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps, opt
   // 画质增强与视频翻配没有提示词：它们处理一条已经存在的视频，
   // 前者只改清晰度，后者只改音轨。
   const needsPrompt = capability !== 'video.upscale' && capability !== 'video.dub';
-  if (needsPrompt && !finalText) issues.push(error('PARAM_PROMPT_EMPTY', '提示词为空，请填写或连接上游文本节点'));
-  const chars = [...finalText].length;
+  // 提示词是否为空，看的是「用户写的内容 + 上游带来的内容」，
+  // 不是编译后的成品：成品里还带着节点规范（比如文本节点的生成/改写规范），
+  // 拿成品判断会把「什么都没写」误判成「有提示词」，白跑一次模型。
+  const userContent = [
+    template.trim(),
+    ...Object.entries(variables)
+      .filter(([key]) => key !== 'system')
+      .map(([, value]) => value.trim()),
+  ].filter(Boolean).join('\n');
+  if (needsPrompt && !userContent) issues.push(error('PARAM_PROMPT_EMPTY', '提示词为空，请填写或连接上游文本节点'));
+  // 长度按实际发出去的内容算：负向约束会被并进正向提示词一起发出去，
+  // 只算正文的话会漏判，跑到供应商那里才被拒。
+  const chars = [...finalText].length + [...String(snapshot.negative ?? '')].length;
   if (limit?.maxPromptChars && chars > limit.maxPromptChars) {
     issues.push(error('PARAM_PROMPT_TOO_LONG', `提示词 ${chars} 字符，超过模型上限 ${limit.maxPromptChars}`));
   }
@@ -468,11 +501,24 @@ export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps, opt
   const cacheKey = computeCacheKey(doc, nodeId, cacheCtx);
   // 「重新生成」强制 cache miss：即使同样的输入已经有可用结果，这次也要真跑一次。
   // 缓存键保持不变：新结果的输入跟旧结果一样，所以它不该被判成「结果已过期」。
-  const reusable = options.regenerate
+  let reusable = options.regenerate
     ? undefined
     : deps.runs
       .filter((run) => run.nodeId === nodeId && run.status === 'succeeded' && run.cacheKey === cacheKey && selectedAssetOf(run))
       .sort((left, right) => right.startedAt.localeCompare(left.startedAt))[0];
+  // 节点规范升级后，旧结果不再静默复用：改成走确认流程，由用户决定要不要重新生成。
+  // 缓存键没变，所以旧结果不会被判过期、也不会被自动作废。
+  // 只在两边都有版本号时才比较：老记录没有这个字段，说明它是用哪一版规范跑的
+  // 说不准，就不去打扰用户。
+  const previousVersion = reusable?.promptSnapshot?.templateVersion;
+  if (reusable && previousVersion !== undefined && previousVersion !== snapshot.templateVersion) {
+    issues.push({
+      code: 'TEMPLATE_CHANGED',
+      message: '这个节点的规范已更新：这次会重新生成并产生费用',
+      severity: 'warning',
+    });
+    reusable = undefined;
+  }
   const cachedAssetId = selectedAssetOf(reusable);
 
   const request: RunRequestDraft = {

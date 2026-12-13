@@ -19,6 +19,30 @@ fn audio_mime(format: &str) -> &'static str {
     }
 }
 
+/// MiniMax 的 audio_setting.format 编码值。
+///
+/// MiniMax 只支持 mp3(1) / pcm(2) / flac(3) 三种编码，wav 不在其中，
+/// 所以 wav（以及任何未知值）都回退成 mp3。
+fn minimax_format_code(format: &str) -> i64 {
+    match format {
+        "pcm" => 2,
+        "flac" => 3,
+        _ => 1,
+    }
+}
+
+/// MiniMax 实际返回的音频 MIME：必须与 audio_setting.format 的编码一致。
+///
+/// 之前这里按用户选的格式标 MIME，但实际编码写死是 mp3，
+/// 用户选 wav 就会拿到「标成 audio/wav 的 mp3 字节」。
+fn minimax_audio_mime(format: &str) -> &'static str {
+    match format {
+        "pcm" => "audio/pcm",
+        "flac" => "audio/flac",
+        _ => "audio/mpeg",
+    }
+}
+
 /// 取要合成的文本：优先 params.text，回落到 prompt。
 fn synth_text(request: &CapabilityRequest) -> String {
     request
@@ -58,7 +82,7 @@ pub async fn minimax_execute(
         "audio_setting": {
             "sample_rate": 32000,
             "bitrate": 128000,
-            "format": 1,
+            "format": minimax_format_code(format),
             "channel": 1
         },
         "output_format": "url"
@@ -107,7 +131,7 @@ pub async fn minimax_execute(
     let output = if audio.starts_with("http://") || audio.starts_with("https://") {
         AssetPayload {
             kind: "audio".to_string(),
-            mime: audio_mime(format).to_string(),
+            mime: minimax_audio_mime(format).to_string(),
             url: Some(audio.to_string()),
             data: None,
         }
@@ -118,7 +142,7 @@ pub async fn minimax_execute(
         })?;
         AssetPayload {
             kind: "audio".to_string(),
-            mime: audio_mime(format).to_string(),
+            mime: minimax_audio_mime(format).to_string(),
             url: None,
             data: Some(base64::engine::general_purpose::STANDARD.encode(&bytes)),
         }
@@ -251,6 +275,46 @@ mod tests {
         assert_eq!(result.outputs[0].mime, "audio/mpeg");
         assert_eq!(result.outputs[0].data.as_deref(), Some("bXAz"));
         assert!(result.outputs[0].url.is_none());
+    }
+
+    /// 格式与 MIME 必须一一对应：pcm→2、flac→3，其余（含 wav）都回退成 mp3。
+    #[test]
+    fn minimax_format_code_and_mime_stay_in_sync() {
+        assert_eq!(minimax_format_code("mp3"), 1);
+        assert_eq!(minimax_format_code("pcm"), 2);
+        assert_eq!(minimax_format_code("flac"), 3);
+        assert_eq!(minimax_format_code("wav"), 1);
+        assert_eq!(minimax_audio_mime("mp3"), "audio/mpeg");
+        assert_eq!(minimax_audio_mime("pcm"), "audio/pcm");
+        assert_eq!(minimax_audio_mime("flac"), "audio/flac");
+        assert_eq!(minimax_audio_mime("wav"), "audio/mpeg");
+    }
+
+    /// wav 不受 MiniMax 支持：请求 wav 时回退成 mp3，MIME 也得是 audio/mpeg，
+    /// 否则拿到的就是「标成 wav 的 mp3 字节」。
+    #[tokio::test]
+    async fn minimax_falls_back_to_mp3_when_wav_is_requested() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/t2a_v2"))
+            .and(body_partial_json(json!({
+                "audio_setting": { "sample_rate": 32000, "bitrate": 128000, "format": 1, "channel": 1 }
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "base_resp": { "status_code": 0 },
+                "data": { "audio": "6D7033" }
+            })))
+            .mount(&server)
+            .await;
+        let result = minimax_execute(
+            &reqwest::Client::new(),
+            &runtime(&server.uri(), "minimax-tts"),
+            &request(json!({ "format": "wav" })),
+        )
+        .await
+        .expect("minimax tts");
+        assert_eq!(result.outputs[0].mime, "audio/mpeg");
+        assert_eq!(result.outputs[0].data.as_deref(), Some("bXAz"));
     }
 
     #[tokio::test]

@@ -2,8 +2,8 @@
 //!
 //! 协议 `qwen-image`：提交走异步接口，返回 task_id 后轮询任务状态。
 use super::{
-    join_path, read_json, AdapterResult, AppError, AssetPayload, CapabilityRequest, JobStatus,
-    ModelConfig, ProviderRuntime,
+    join_path, prompt_with_negative, read_json, AdapterResult, AppError, AssetPayload,
+    CapabilityRequest, JobStatus, ModelConfig, ProviderRuntime,
 };
 use serde_json::{json, Value};
 
@@ -33,7 +33,7 @@ pub async fn execute(
 
     let body = if uses_multimodal_generation(&request.model) {
         // 参考图放 content 里，和提示词一起作为一条 user 消息。
-        let mut content = vec![json!({ "text": request.prompt })];
+        let mut content = vec![json!({ "text": prompt_with_negative(request) })];
         for input in request.inputs.iter().filter(|item| item.kind == "image") {
             content.push(json!({ "image": input.value }));
         }
@@ -49,7 +49,7 @@ pub async fn execute(
             }
         })
     } else {
-        let mut input = json!({ "prompt": request.prompt });
+        let mut input = json!({ "prompt": prompt_with_negative(request) });
         // 图生图：参考图放 input.images，没有参考图就不带这个字段。
         let images: Vec<Value> = request
             .inputs

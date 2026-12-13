@@ -1,6 +1,6 @@
 use super::{
-    api_url, map_reqwest, read_json, AdapterResult, AppError, AssetPayload, CapabilityRequest,
-    ProviderRuntime,
+    api_url, map_reqwest, prompt_with_negative, read_json, AdapterResult, AppError, AssetPayload,
+    CapabilityRequest, ProviderRuntime,
 };
 use serde_json::{json, Value};
 
@@ -15,7 +15,7 @@ pub async fn execute(
     let system = request.params.get("system").and_then(Value::as_str).unwrap_or("").trim();
     let mut body = json!({
         "model": request.model,
-        "input": request.prompt,
+        "input": prompt_with_negative(request),
         "stream": false
     });
     // system 为空时不下发 instructions，避免覆盖供应商侧的默认系统提示。

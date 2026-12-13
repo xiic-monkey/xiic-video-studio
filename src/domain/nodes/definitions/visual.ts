@@ -8,6 +8,8 @@ function characterNode(): NodeDefinition<CharacterNodeData> {
     inputs: [
       { key: 'prompt', label: '角色描述', dataType: 'text', role: 'prompt' },
       { key: 'references', label: '参考图', dataType: 'image', role: 'reference_image', multi: true },
+      // 负向约束是文本输入：上游节点算好的负向可以直接连过来。
+      { key: 'negative', label: '负向约束', dataType: 'text', role: 'negative' },
     ],
     outputs: [{ key: 'image', label: '设定图', dataType: 'image' }],
     fields: [
@@ -57,6 +59,8 @@ function businessNode(config: {
     inputs: [
       { key: 'prompt', label: config.promptLabel, dataType: 'text', role: 'prompt' },
       { key: 'references', label: '参考图', dataType: 'image', role: 'reference_image', multi: true },
+      // 负向约束是文本输入：上游节点算好的负向可以直接连过来。
+      { key: 'negative', label: '负向约束', dataType: 'text', role: 'negative' },
     ],
     outputs: [{ key: 'image', label: config.outputLabel ?? '图片', dataType: 'image' }],
     fields: [
@@ -88,8 +92,14 @@ function expressionNode(): NodeDefinition<BusinessNodeData> {
         { label: '戏剧九种', value: 'dramatic' },
         { label: '克制九种', value: 'calm' },
       ] },
+      // 宫格图用方形最合适：每格接近方形，裁开也还能看。
+      { key: 'size', label: '画幅', type: 'select', options: [
+        { label: '1024×1024（方）', value: '1024x1024' },
+        { label: '1536×1024（横）', value: '1536x1024' },
+        { label: '1024×1536（竖）', value: '1024x1536' },
+      ] },
     ],
-    defaults: { variant: 'happy' },
+    defaults: { variant: 'happy', size: '1024x1024' },
   });
 }
 
@@ -125,8 +135,14 @@ function turnaroundNode(): NodeDefinition<BusinessNodeData> {
     actionLabel: '生成转面序列',
     fields: [
       { key: 'steps', label: '方向数', type: 'number', min: 4, max: 24, step: 4 },
+      // 一排全身像必须横向排开：竖版画幅里 8 个等高全身像会被压成细长条。
+      { key: 'size', label: '画幅', type: 'select', options: [
+        { label: '1536×1024（横）', value: '1536x1024' },
+        { label: '1024×1024（方）', value: '1024x1024' },
+        { label: '1024×1536（竖）', value: '1024x1536' },
+      ] },
     ],
-    defaults: { steps: 8 },
+    defaults: { steps: 8, size: '1536x1024' },
   });
 }
 
@@ -218,6 +234,7 @@ function sceneCastNode(): NodeDefinition<SceneCastNodeData> {
       { key: 'locationProfile', label: '环境档案', dataType: 'text', role: 'prompt', multi: true },
       { key: 'characterRefs', label: '角色参考图', dataType: 'image', role: 'reference_image', multi: true },
       { key: 'sceneRefs', label: '场景参考图', dataType: 'image', role: 'reference_image', multi: true },
+      { key: 'negative', label: '负向约束', dataType: 'text', role: 'negative' },
     ],
     outputs: [{ key: 'image', label: '成品画面', dataType: 'image' }],
     fields: [

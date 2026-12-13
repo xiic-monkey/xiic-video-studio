@@ -15,8 +15,8 @@
 //! - `magi-2-image-to-video`：首帧 / 首尾帧，`image_urls` 传 1–2 张；
 //! - `magi-2-reference-to-video`：全能参考，三类素材各传自己的数组。
 use super::{
-    join_path, read_json, AdapterResult, AppError, AssetPayload, CapabilityRequest, JobStatus,
-    ModelConfig, ProviderRuntime,
+    join_path, prompt_with_negative, read_json, AdapterResult, AppError, AssetPayload,
+    CapabilityRequest, JobStatus, ModelConfig, ProviderRuntime,
 };
 use serde_json::{json, Value};
 
@@ -132,7 +132,7 @@ pub async fn execute(
 
     let mut body = json!({
         "model": request.model,
-        "prompt": request.prompt,
+        "prompt": prompt_with_negative(request),
         "duration": duration,
         "aspect_ratio": ratio,
         "generate_audio": request.params.get("generateAudio").and_then(Value::as_bool).unwrap_or(true)

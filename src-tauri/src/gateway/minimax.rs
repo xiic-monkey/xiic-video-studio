@@ -1,6 +1,6 @@
 use super::{
-    join_path, read_json, AdapterResult, AppError, AssetPayload, CapabilityRequest, JobStatus,
-    ModelConfig, ProviderRuntime,
+    join_path, prompt_with_negative, read_json, AdapterResult, AppError, AssetPayload,
+    CapabilityRequest, JobStatus, ModelConfig, ProviderRuntime,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -81,7 +81,7 @@ pub async fn execute(
     let options = options(model);
     let mut body = json!({
         "model": request.model,
-        "prompt": request.prompt,
+        "prompt": prompt_with_negative(request),
         "duration": request.params.get("duration").and_then(Value::as_i64).unwrap_or(5),
         "resolution": request.params.get("resolution").and_then(Value::as_str).unwrap_or("768P"),
         "ratio": request.params.get("ratio").and_then(Value::as_str).unwrap_or("9:16")

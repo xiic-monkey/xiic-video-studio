@@ -6,7 +6,9 @@ export type EdgeRole =
   | 'script' | 'beat' | 'prompt' | 'character_ref' | 'location_ref'
   | 'prop_ref' | 'style_ref' | 'first_frame' | 'last_frame' | 'middle_frame'
   | 'reference_image' | 'reference_video' | 'reference_audio' | 'prev_shot'
-  | 'source_image' | 'storyboard' | 'video_clip' | 'audio' | 'timeline';
+  | 'source_image' | 'storyboard' | 'video_clip' | 'audio' | 'timeline'
+  /** 负向约束：文本，不进素材通道，走提示词拼装。 */
+  | 'negative';
 
 export type ApprovalStatus = 'draft' | 'review' | 'approved' | 'rejected';
 export type RunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
@@ -88,6 +90,15 @@ export interface PromptSnapshot {
   hash: string;
   locked: boolean;
   missingVariables?: string[];
+  /**
+   * 这次运行用的是哪一版节点规范。
+   *
+   * 规范（templates.ts 里的固定文本）改了，旧结果并不会自动作废 ——
+   * 作废会让整块画布判过期、重新生成要花钱。所以这里只留个版本号：
+   * 运行前拿它和当前版本比一下，不一致就提醒用户「规范已更新」，
+   * 由用户决定要不要重新生成。
+   */
+  templateVersion?: string;
 }
 
 export interface CostEstimate {

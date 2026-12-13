@@ -17,6 +17,7 @@ const ROLE_LABEL: Record<EdgeRole, string> = {
   first_frame: '首帧', last_frame: '尾帧', middle_frame: '中间帧',
   reference_image: '参考图', reference_video: '参考视频', reference_audio: '参考音频',
   prev_shot: '前镜', source_image: '源图', storyboard: '分镜', video_clip: '视频', audio: '音频', timeline: '时间线',
+  negative: '负向',
 };
 
 /**
@@ -33,6 +34,7 @@ const ROLE_COLOR: Record<EdgeRole, string> = {
   reference_image: 'var(--edge-reference-image)', reference_video: 'var(--edge-reference-video)', reference_audio: 'var(--edge-reference-audio)',
   prev_shot: 'var(--edge-prev-shot)', source_image: 'var(--edge-source-image)', storyboard: 'var(--edge-storyboard)', video_clip: 'var(--edge-video-clip)', audio: 'var(--edge-audio)',
   timeline: 'var(--edge-timeline)',
+  negative: 'var(--edge-negative)',
 };
 
 /**

@@ -60,6 +60,13 @@ export function resolveInlineText(node: BoardNode | undefined, portKey: string):
     if (typeof text !== 'string' || !text.trim()) return undefined;
     return text;
   }
+  if (node.type === 'text') {
+    // 文本节点的结果回填在「生成结果」字段里：填了就直接连给下游，
+    // 不用等运行记录；没填（或还没跑过）就回落到运行产物。
+    if (portKey !== 'text') return undefined;
+    const output = String(node.data.output ?? '').trim();
+    return output || undefined;
+  }
   if (node.type === 'character_profile') {
     if (portKey !== 'text') return undefined;
     const profile = characterProfileContent(node);
@@ -91,6 +98,11 @@ export function resolveInlineText(node: BoardNode | undefined, portKey: string):
     return profile || undefined;
   }
   if (node.type === 'shot_prompt') {
+    // 负向约束单独一个端口：出片节点的负向端口从这里取。
+    if (portKey === 'negative') {
+      const negative = String(node.data.negative ?? '').trim();
+      return negative || undefined;
+    }
     if (portKey !== 'prompt') return undefined;
     const output = shotPromptContent(node);
     return output || undefined;

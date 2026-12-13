@@ -103,13 +103,20 @@ export function nodeStyleBlocks(node: BoardNode | undefined, capability?: string
 /**
  * 负向约束。
  *
- * 节点自己写的负向在前，项目风格的负向在后：
- * 节点的负向是这一条的具体要求，项目负向是整部片子的通用禁区。
+ * 节点自己写的负向在前，上游连过来的负向其次，项目风格的负向在后：
+ * 节点自己的负向是这一条的具体要求，上游的是上游算好的通用要求，
+ * 项目负向是整部片子的通用禁区。
  */
-export function composedNegative(node: BoardNode | undefined, styleGuide?: StyleGuide): string {
+export function composedNegative(
+  node: BoardNode | undefined,
+  styleGuide?: StyleGuide,
+  upstream: string[] = [],
+): string {
   const parts: string[] = [];
   const local = String(node?.data?.negative ?? '').trim();
   if (local) parts.push(local);
+  const inherited = upstream.map((text) => text.trim()).filter(Boolean);
+  if (inherited.length) parts.push(inherited.join('，'));
   const project = styleGuide?.presetId ? String(styleGuide.negative ?? '').trim() : '';
   if (project) parts.push(project);
   return parts.join('，');

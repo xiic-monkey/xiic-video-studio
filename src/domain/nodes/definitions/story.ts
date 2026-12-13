@@ -290,6 +290,9 @@ function shotPromptNode(): NodeDefinition<ShotPromptNodeData> {
     ],
     outputs: [
       { key: 'prompt', label: '出片提示词', dataType: 'text', role: 'prompt' },
+      // 负向约束单独出一个端口：出片节点的负向也是端口，
+      // 两边对得上就不用手抄一遍。
+      { key: 'negative', label: '负向约束', dataType: 'text', role: 'negative' },
     ],
     fields: [
       {

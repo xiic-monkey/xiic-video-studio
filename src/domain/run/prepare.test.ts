@@ -410,7 +410,10 @@ describe('prepareRun', () => {
     }));
     if (!outcome.ok) throw new Error('expected ok');
     expect(outcome.request.params.system).toBe('你是短剧编剧');
-    expect(outcome.request.promptSnapshot.text).toBe('写分镜');
+    // 上游系统提示只进 params.system，不混进正文；正文是提示词加节点规范。
+    expect(outcome.request.promptSnapshot.text).toContain('写分镜');
+    expect(outcome.request.promptSnapshot.text).not.toContain('你是短剧编剧');
+    expect(outcome.request.promptSnapshot.text).toContain('（文本生成规范）');
   });
 
   it('appends the upstream system prompt after the local one instead of replacing it', () => {
@@ -424,7 +427,8 @@ describe('prepareRun', () => {
     }));
     if (!outcome.ok) throw new Error('expected ok');
     expect(outcome.request.params.system).toBe('本地系统提示\n\n你是短剧编剧');
-    expect(outcome.request.promptSnapshot.text).toBe('写分镜');
+    expect(outcome.request.promptSnapshot.text).toContain('写分镜');
+    expect(outcome.request.promptSnapshot.text).not.toContain('你是短剧编剧');
   });
 
   it('keeps the local system prompt when no upstream system is connected', () => {

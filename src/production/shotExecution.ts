@@ -68,6 +68,26 @@ export interface ShotExecutionResolution {
 }
 
 /**
+ * 每个镜头动作偏好的节点类型。
+ *
+ * 之前这里是拿动作名去比节点类型（`node.type === action`），
+ * 可动作名是 storyboard / firstFrame / lastFrame / dialogue，
+ * 画布上的节点类型却是 image / video / audio —— 那个判断永远不成立，
+ * 于是三个图片槽（分镜 / 首帧 / 尾帧）共用同一批候选，
+ * 谁先跑谁占走，后面的槽只能随便拿一个剩下的图片节点。
+ *
+ * 现在按节点语义给偏好，挑不到偏好的再按画布上从上到下取第一个。
+ * 这只是兜底：用户手动绑定了节点时，以绑定为准。
+ */
+const SHOT_ACTION_PREFERRED_TYPES: Record<ShotAction, readonly string[]> = {
+  storyboard: ['coverage', 'continuity', 'image'],
+  firstFrame: ['character', 'scene', 'image'],
+  lastFrame: ['scene_cast', 'image'],
+  video: ['video'],
+  dialogue: ['audio'],
+};
+
+/**
  * 解析镜头动作的主执行节点：
  * 先用镜头已绑定的节点，否则挑一个还没被本镜头其它动作占用的节点。
  */
@@ -83,7 +103,13 @@ export function resolveShotExecutionNode(input: { board?: BoardDoc; executions: 
   }
   const taken = new Set(Object.entries(executions).filter(([key]) => key !== action).map(([, value]) => value));
   const free = Object.values(board.nodes).filter((node) => capabilities.includes(capabilityOf(node) ?? '') && !taken.has(node.id));
-  const candidate = free.find((node) => node.type === action) ?? free[0];
+  // 画布上从上到下、从左到右：挑「最上面那个」比挑「数组里第一个」更符合直觉。
+  const ordered = [...free].sort((left, right) =>
+    (left.position.y - right.position.y)
+    || (left.position.x - right.position.x)
+    || left.id.localeCompare(right.id));
+  const preferred = SHOT_ACTION_PREFERRED_TYPES[action] ?? [];
+  const candidate = ordered.find((node) => preferred.includes(node.type)) ?? ordered[0];
   if (candidate) return { nodeId: candidate.id, binding: { action, nodeId: candidate.id } };
   return { message: `当前画板没有可用于「${SHOT_ACTION_LABELS[action]}」的独立执行节点，请先添加或绑定。` };
 }

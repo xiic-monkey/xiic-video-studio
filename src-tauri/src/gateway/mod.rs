@@ -209,6 +209,22 @@ pub struct CapabilityRequest {
     pub client_request_id: String,
 }
 
+/// 负向约束的统一落地方式。
+///
+/// 多数协议没有独立的负向字段（OpenAI 图片、Seedance、MiniMax 视频都没有），
+/// 负向约束不并进正向提示词就等于没写。这里统一以「避免出现：…」的形式并进去。
+pub fn prompt_with_negative(request: &CapabilityRequest) -> String {
+    let negative = request
+        .negative
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    match negative {
+        Some(text) => format!("{}\n\n避免出现：{}", request.prompt.trim(), text),
+        None => request.prompt.clone(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetPayload {
@@ -794,5 +810,38 @@ mod tests {
         assert_eq!(error.code, "AUTH_UNAUTHORIZED");
         let raw = error.provider_raw.as_deref().unwrap_or("");
         assert!(!raw.contains("sk-live-abcdef0123456789"), "轮询错误里还留着密钥：{raw}");
+    }
+
+    fn request_with_negative(negative: Option<&str>) -> CapabilityRequest {
+        CapabilityRequest {
+            capability: "text.chat".to_string(),
+            model: "test-model".to_string(),
+            prompt: "雨夜街头".to_string(),
+            negative: negative.map(str::to_string),
+            params: Value::Null,
+            inputs: Vec::new(),
+            client_request_id: "req_1".to_string(),
+        }
+    }
+
+    /// 没有负向约束时，发出的提示词必须和以前一字不差。
+    #[test]
+    fn negative_absent_leaves_the_prompt_untouched() {
+        let none = request_with_negative(None);
+        let empty = request_with_negative(Some(""));
+        let blank = request_with_negative(Some("   "));
+        assert_eq!(prompt_with_negative(&none), "雨夜街头");
+        assert_eq!(prompt_with_negative(&empty), "雨夜街头");
+        assert_eq!(prompt_with_negative(&blank), "雨夜街头");
+    }
+
+    /// 负向约束必须真的进到提示词里，否则用户写的约束等于没写。
+    #[test]
+    fn negative_is_merged_into_the_prompt() {
+        let merged = prompt_with_negative(&request_with_negative(Some(" 字幕、水印 ")));
+        let keeps_prompt = merged.starts_with("雨夜街头");
+        let has_negative = merged.contains("避免出现：字幕、水印");
+        assert!(keeps_prompt, "正向提示词被改坏了：{merged}");
+        assert!(has_negative, "负向约束没进去：{merged}");
     }
 }

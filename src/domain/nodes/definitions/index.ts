@@ -81,11 +81,15 @@ export type VideoMode = 't2v' | 'firstLast' | 'reference';
  * 模式冲突校验（validateVideoMode）、切模式时该断掉哪些边（setVideoMode 命令）、
  * 拖线时该切到哪个模式（planModeSwitch）都从这里读。几处各写一份早晚会走偏——
  * 走偏的后果是「端口亮着能连上，节点却永远跑不了」。
+ *
+ * 负向约束三种模式都收：它不是素材，和模式冲突无关。
+ * 正因为它不属于任何一种素材模式，它也不能出现在下面的逆映射表里
+ * （否则拖一条负向线进来会被当成「要切模式」）。
  */
 export const VIDEO_PORTS_BY_MODE: Record<VideoMode, readonly string[]> = {
-  t2v: ['prompt'],
-  firstLast: ['prompt', 'start', 'end'],
-  reference: ['prompt', 'references', 'referenceVideo', 'referenceAudio'],
+  t2v: ['prompt', 'negative'],
+  firstLast: ['prompt', 'negative', 'start', 'end'],
+  reference: ['prompt', 'negative', 'references', 'referenceVideo', 'referenceAudio'],
 };
 
 /**
@@ -95,11 +99,12 @@ export const VIDEO_PORTS_BY_MODE: Record<VideoMode, readonly string[]> = {
  * 漂移的后果是「端口亮着能连上，切模式却切错、校验还报缺素材」。
  *
  * 提示词三个模式都收，不在这里：它不属于「素材」，也就不存在模式冲突。
+ * 负向约束同理：三个模式都收，也不属于「素材」。
  */
 export const VIDEO_PORT_MODE: Record<string, VideoMode> = Object.fromEntries(
   (Object.entries(VIDEO_PORTS_BY_MODE) as Array<[VideoMode, readonly string[]]>)
     .flatMap(([mode, keys]) => keys
-      .filter((key) => key !== 'prompt')
+      .filter((key) => key !== 'prompt' && key !== 'negative')
       .map((key) => [key, mode] as const)),
 );
 

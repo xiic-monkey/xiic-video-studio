@@ -470,6 +470,28 @@ export function shotPromptInstruction(node: BoardNode): string {
 }
 
 /**
+ * 文本节点的规范。
+ *
+ * 「生成」与「改写」是两种不同的活，必须给模型不同的指令：
+ * 改写要保留原意只换表达，生成不许照抄上下文里的东西。
+ * 之前这两种模式发出去的请求完全一样，模式这个字段等于没有。
+ */
+export function textInstruction(node: BoardNode): string {
+  const mode = String((node.data as { mode?: string }).mode ?? 'generate');
+  if (mode === 'rewrite') {
+    return [
+      '（文本改写规范）',
+      '按上面的要求改写给出的原文：保留原意、事实与信息量，只改写表达、结构与语气。',
+      '不要新增原文里没有的信息，也不要漏掉关键内容；只输出改写后的正文，不要解释、不要加标题。',
+    ].join('');
+  }
+  return [
+    '（文本生成规范）',
+    '按上面的要求写出这段内容；只输出结果本身，不要解释、不要加标题、不要用代码块包裹。',
+  ].join('');
+}
+
+/**
  * 业务节点 → 追加到提示词里的规范文本。
  *
  * 给了 doc 就能解析出版式：换装节点要跟着上游三视图的画幅走，
@@ -478,6 +500,7 @@ export function shotPromptInstruction(node: BoardNode): string {
 export function instructionFor(node: BoardNode, doc?: BoardDoc): string | undefined {
   const spec = doc ? resolveSheetSpec(doc, node) : undefined;
   switch (node.type) {
+    case 'text': return textInstruction(node);
     case 'script': return scriptInstruction(node);
     case 'chapter_script': return chapterScriptInstruction(node);
     case 'character_profile': return characterProfileInstruction(node);
