@@ -132,6 +132,27 @@ pub async fn poll(
         .await
         .map_err(|error| super::map_reqwest(error, "MiniMax H3 查询"))?;
     let value = read_json(response, "MiniMax H3 查询").await?;
+    // MiniMax 的接口错误可能只放在 base_resp.status_code 里而不带 status；
+    // 不先看这一层会一直轮询到超时。
+    if let Some(base_resp) = value.get("base_resp") {
+        let code = base_resp.get("status_code").and_then(Value::as_i64).unwrap_or(0);
+        if code != 0 {
+            let message = base_resp
+                .get("status_msg")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .unwrap_or("H3 任务查询失败")
+                .to_string();
+            return Ok(JobStatus {
+                status: "failed".to_string(),
+                progress: None,
+                outputs: Vec::new(),
+                raw_status: Some(format!("base_resp:{code}")),
+                error: Some(AppError::new("TASK_FAILED", message, false).with_raw(value.to_string())),
+            });
+        }
+    }
     let raw_status = first_string(&value, &["status", "task_status", "data.status"]).unwrap_or_default();
     let normalized = raw_status.to_ascii_lowercase();
     if matches!(normalized.as_str(), "success" | "succeeded" | "completed" | "finished") {
@@ -333,5 +354,24 @@ mod tests {
         let mut bad = request();
         bad.params = json!({ "duration": 4, "resolution": "768P", "ratio": "9:16" });
         assert_eq!(validate(&bad, &model()).expect_err("duration").code, "PARAM_DURATION_RANGE");
+    }
+
+    #[tokio::test]
+    async fn poll_maps_base_resp_error_without_status_to_failed() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/query/video_generation"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "base_resp": { "status_code": 1004, "status_msg": "task not found" }
+            })))
+            .mount(&server)
+            .await;
+        let status = poll(&reqwest::Client::new(), &runtime(&server.uri()), &model(), "task_missing")
+            .await
+            .expect("poll");
+        assert_eq!(status.status, "failed");
+        let error = status.error.expect("error");
+        assert_eq!(error.code, "TASK_FAILED");
+        assert_eq!(error.message, "task not found");
     }
 }

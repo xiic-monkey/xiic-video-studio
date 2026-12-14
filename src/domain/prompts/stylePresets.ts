@@ -25,11 +25,16 @@ import type { NegativePreset, SlotPreset, StylePack } from './presetTypes';
 import { NEGATIVE_PRESETS, SLOT_PRESETS, STYLE_PACKS } from './presets';
 
 export {
+  GENRE_FAMILIES,
+  NEUTRAL_VISUAL_FAMILIES,
   STYLE_SLOTS,
+  VISUAL_FAMILIES,
+  type GenreFamily,
   type NegativePreset,
   type SlotPreset,
   type StylePack,
   type StyleSlot,
+  type VisualFamily,
 } from './presetTypes';
 
 /** 全部槽位预设。 */

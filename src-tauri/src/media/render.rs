@@ -390,17 +390,46 @@ fn run_command(mut command: Command, cancel: &dyn Fn() -> bool) -> Result<(), Re
             Some(status) if status.success() => return Ok(()),
             Some(status) => {
                 use std::io::{Read, Seek, SeekFrom};
-                let mut diagnostic = String::new();
+                let mut raw = Vec::new();
                 let mut file = stderr_file;
                 file.seek(SeekFrom::Start(0)).map_err(|e| RenderError::Io(e.to_string()))?;
-                file.take(4096).read_to_string(&mut diagnostic).map_err(|e| RenderError::Io(e.to_string()))?;
-                diagnostic = diagnostic.replace(std::env::var("HOME").unwrap_or_default().as_str(), "<local-path>");
-                diagnostic.truncate(1000);
+                file.take(4096).read_to_end(&mut raw).map_err(|e| RenderError::Io(e.to_string()))?;
+                let home = std::env::var("HOME").ok();
+                let diagnostic = format_diagnostic(&raw, home.as_deref());
                 return Err(RenderError::CommandFailed(format!("exit status {status}: {diagnostic}")));
             }
             None => std::thread::sleep(std::time::Duration::from_millis(30)),
         }
     }
+}
+
+/// 整理子进程诊断信息：非 UTF-8 用替换字符兜底、HOME 非空才脱敏、按字符边界截断。
+///
+/// 该函数运行在 `spawn_blocking` 中，任何 panic 都会让导出任务状态无法落库，
+/// 所以截断必须用 char_indices 找到不超过 1000 字节的合法边界。
+fn format_diagnostic(raw: &[u8], home: Option<&str>) -> String {
+    let mut diagnostic = String::from_utf8_lossy(raw).into_owned();
+    if let Some(home) = home {
+        if !home.is_empty() {
+            diagnostic = diagnostic.replace(home, "<local-path>");
+        }
+    }
+    truncate_on_char_boundary(&diagnostic, 1000)
+}
+
+fn truncate_on_char_boundary(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let mut end = 0;
+    for (index, character) in text.char_indices() {
+        let next = index + character.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    text[..end].to_string()
 }
 
 #[cfg(test)]
@@ -563,5 +592,23 @@ mod tests {
         assert!(mean_volume("0.7") > -40.0);
         assert!(mean_volume("1.7") > -35.0);
         assert!(mean_volume("2.7") < -60.0);
+    }
+
+    #[test]
+    fn diagnostic_handles_non_utf8_empty_home_and_char_boundary() {
+        let raw = [0xff, 0xfe, b'b', b'a', b'd'];
+        let diagnostic = format_diagnostic(&raw, Some(""));
+        assert!(diagnostic.contains('\u{fffd}'));
+        assert!(diagnostic.ends_with("bad"));
+        // HOME 为空时不能把替换串插进每个字符之间
+        assert!(!diagnostic.contains("<local-path>"));
+
+        assert_eq!(format_diagnostic(b"/Users/me/out.mp4", Some("/Users/me")), "<local-path>/out.mp4");
+
+        let long = "错".repeat(500);
+        let truncated = truncate_on_char_boundary(&long, 1000);
+        assert!(truncated.len() <= 1000);
+        assert_eq!(truncated, "错".repeat(333));
+        assert_eq!(format_diagnostic(long.as_bytes(), None).len(), 999);
     }
 }

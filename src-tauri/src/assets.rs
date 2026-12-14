@@ -68,8 +68,13 @@ pub fn store_bytes(
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
         let temporary = absolute.with_file_name(format!(".{id}.tmp"));
-        fs::write(&temporary, bytes).map_err(|error| error.to_string())?;
-        fs::rename(&temporary, &absolute).map_err(|error| error.to_string())?;
+        let written = fs::write(&temporary, bytes)
+            .map_err(|error| error.to_string())
+            .and_then(|_| fs::rename(&temporary, &absolute).map_err(|error| error.to_string()));
+        if let Err(error) = written {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
     }
     Ok(AssetRef {
         id,

@@ -24,6 +24,8 @@ mod runs;
 mod secrets;
 mod security;
 mod sheet;
+// 用户自建的提示词模板：存库、可增删改。
+mod templates;
 
 const CREDENTIAL_ACCOUNT_PREFIX: &str = "provider/";
 
@@ -79,6 +81,17 @@ pub(crate) fn http_client() -> Result<Client, String> {
         .connect_timeout(Duration::from_secs(10))
         // 生图等上游任务可能跑几分钟，超时太短会让本地先判失败、界面卡在“排队中”。
         .timeout(Duration::from_secs(600))
+        // 默认重定向策略会直接跟随，先请求后校验就给了 SSRF 留口子：
+        // 每一跳都重新校验目标地址，并且最多跟随 5 跳。
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() > 5 {
+                return attempt.error("too many redirects");
+            }
+            match security::validate_remote_url(attempt.url().as_str()) {
+                Ok(_) => attempt.follow(),
+                Err(error) => attempt.error(format!("redirect blocked: {}", error.message)),
+            }
+        }))
         .build()
         .map_err(|error| format!("Could not create HTTP client: {error}"))
 }
@@ -94,6 +107,14 @@ fn db_path(state: &AppState) -> Result<PathBuf, String> {
         .lock()
         .map(|path| path.clone())
         .map_err(|_| "Project database lock poisoned".to_string())
+}
+
+/// 把 Tauri State 快照搬成独立 AppState，供 spawn_blocking 闭包消费。
+fn clone_state(state: &AppState) -> Result<AppState, String> {
+    Ok(AppState {
+        db_path: Mutex::new(db_path(state)?),
+        data_dir: state.data_dir.clone(),
+    })
 }
 
 /// 资产桶配置：连接参数存在 app_settings，密钥存在本机数据库。
@@ -265,6 +286,39 @@ fn save_studio_project(mut project: Value, state: State<'_, AppState>) -> Result
         )
         .map_err(|error| error.to_string())?;
     Ok(())
+}
+
+#[tauri::command]
+fn list_prompt_templates(state: State<'_, AppState>) -> Result<Vec<Value>, String> {
+    let path = state
+        .db_path
+        .lock()
+        .map_err(|_| "db lock".to_string())?
+        .clone();
+    let connection = db::open(&path)?;
+    templates::list(&connection)
+}
+
+#[tauri::command]
+fn save_prompt_template(template: Value, state: State<'_, AppState>) -> Result<(), String> {
+    let path = state
+        .db_path
+        .lock()
+        .map_err(|_| "db lock".to_string())?
+        .clone();
+    let connection = db::open(&path)?;
+    templates::save(&connection, &template, &Utc::now().to_rfc3339())
+}
+
+#[tauri::command]
+fn delete_prompt_template(template_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let path = state
+        .db_path
+        .lock()
+        .map_err(|_| "db lock".to_string())?
+        .clone();
+    let connection = db::open(&path)?;
+    templates::delete(&connection, &template_id)
 }
 
 #[tauri::command]
@@ -611,6 +665,14 @@ fn add_project_asset_data(
         .map_err(|_| "素材已被彻底删除，无法还原".to_string())?;
     let asset: assets::AssetRef =
         serde_json::from_str(&payload).map_err(|error| error.to_string())?;
+    // 恢复路径不能要求 membership 已存在（素材已从项目移除），
+    // 但 provenance 里明确属于其它项目的素材不能收进当前项目；没有 projectId 的旧素材保持兼容。
+    match asset.provenance.get("projectId") {
+        Some(value) if !value.is_null() && value.as_str() != Some(project_id) => {
+            return Err("ASSET_NOT_IN_PROJECT".into());
+        }
+        _ => {}
+    }
     let absolute = assets::absolute_path(data_dir, &asset.path)?;
     if !absolute.exists() {
         return Err("素材文件已不在磁盘上，无法还原".to_string());
@@ -1492,8 +1554,7 @@ async fn start_paid_run(
 
 #[tauri::command]
 fn cancel_run(run_id: String, app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    jobs::cancel(&app, &state, &run_id);
-    Ok(())
+    jobs::cancel(&app, &state, &run_id)
 }
 
 #[tauri::command]
@@ -1517,7 +1578,7 @@ fn resume_jobs(app: AppHandle, state: State<'_, AppState>) -> Result<usize, Stri
 
 /// 拆帧：把一张设定图按版式切成各视角，分别落库。
 #[tauri::command]
-fn split_sheet(
+async fn split_sheet(
     asset_id: String,
     layout: String,
     node_id: String,
@@ -1525,51 +1586,44 @@ fn split_sheet(
     project_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<Value>, String> {
-    let path = state
-        .db_path
-        .lock()
-        .map_err(|_| "db lock".to_string())?
-        .clone();
-    let connection = db::open(&path)?;
-    let payload: String = connection
-        .query_row(
-            "SELECT payload FROM assets WHERE id=?1",
-            [&asset_id],
-            |row| row.get(0),
-        )
-        .map_err(|_| "素材不存在".to_string())?;
-    let source: assets::AssetRef =
-        serde_json::from_str(&payload).map_err(|error| error.to_string())?;
-    let absolute = assets::absolute_path(&state.data_dir, &source.path)?;
-    let bytes = std::fs::read(&absolute).map_err(|error| error.to_string())?;
-    let provenance = json!({
-        "projectId": project_id,
-        "nodeId": node_id,
-        "nodeType": node_type,
-        "sourceAssetId": asset_id,
-        "kind": "sheet-view",
-    });
-    let pieces = sheet::split_sheet(&bytes, sheet::SheetLayout::parse(&layout))?;
-    let views = sheet::store_views(&state.data_dir, pieces, provenance)?;
-    let mut out = Vec::new();
-    for view in views {
-        runs::save_asset(&state, &view.asset).map_err(|error| error.message)?;
-        out.push(json!({
-            "view": view.view,
-            "label": view.label,
-            "assetId": view.asset.id,
-            "mime": view.asset.mime,
-            "path": view.asset.path,
-        }));
-    }
-    Ok(out)
+    let owned = clone_state(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let connection = db::open(&db_path(&owned)?)?;
+        let source = production::repository::require_project_asset(&connection, &project_id, &asset_id)
+            .map_err(|error| error.to_string())?;
+        let absolute = assets::absolute_path(&owned.data_dir, &source.path)?;
+        let bytes = std::fs::read(&absolute).map_err(|error| error.to_string())?;
+        let provenance = json!({
+            "projectId": project_id,
+            "nodeId": node_id,
+            "nodeType": node_type,
+            "sourceAssetId": asset_id,
+            "kind": "sheet-view",
+        });
+        let pieces = sheet::split_sheet(&bytes, sheet::SheetLayout::parse(&layout))?;
+        let views = sheet::store_views(&owned.data_dir, pieces, provenance)?;
+        let mut out = Vec::new();
+        for view in views {
+            runs::save_asset(&owned, &view.asset).map_err(|error| error.message)?;
+            out.push(json!({
+                "view": view.view,
+                "label": view.label,
+                "assetId": view.asset.id,
+                "mime": view.asset.mime,
+                "path": view.asset.path,
+            }));
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// 局部重绘：保存画好的蒙版。
 ///
 /// 渲染进程只给 data URL；尺寸校验、灰度归一化与落库都在后端完成。
 #[tauri::command]
-fn save_mask(
+async fn save_mask(
     mask_data_url: String,
     source_asset_id: String,
     node_id: String,
@@ -1577,54 +1631,47 @@ fn save_mask(
     project_id: String,
     state: State<'_, AppState>,
 ) -> Result<Value, String> {
-    let (mime, raw) =
-        assets::decode_data_url(&mask_data_url).ok_or_else(|| "蒙版数据格式无效".to_string())?;
-    if mime != "image/png" {
-        return Err("蒙版必须是 PNG 图片".to_string());
-    }
-    let path = state
-        .db_path
-        .lock()
-        .map_err(|_| "db lock".to_string())?
-        .clone();
-    let connection = db::open(&path)?;
-    let payload: String = connection
-        .query_row(
-            "SELECT payload FROM assets WHERE id=?1",
-            [&source_asset_id],
-            |row| row.get(0),
-        )
-        .map_err(|_| "源图素材不存在".to_string())?;
-    let source: assets::AssetRef =
-        serde_json::from_str(&payload).map_err(|error| error.to_string())?;
-    let source_path = assets::absolute_path(&state.data_dir, &source.path)?;
-    let source_bytes = std::fs::read(&source_path).map_err(|error| error.to_string())?;
-    let (width, height) = mask::ensure_same_size(&source_bytes, &raw)?;
-    let png = mask::normalize_mask(&raw)?;
-    let provenance = json!({
-        "projectId": project_id,
-        "nodeId": node_id,
-        "nodeType": node_type,
-        "sourceAssetId": source_asset_id,
-        "kind": "mask",
-    });
-    let mut asset = assets::store_bytes(&state.data_dir, &png, "image", "image/png", provenance)?;
-    asset.width = Some(width);
-    asset.height = Some(height);
-    if let Ok(thumb) = sheet::thumbnail(&png, 512) {
-        let relative = format!("thumbs/{}/{}.png", &asset.id[0..2], asset.id);
-        if let Ok(thumb_path) = assets::write_derived(&state.data_dir, &relative, &thumb) {
-            asset.thumb_path = Some(thumb_path);
+    let owned = clone_state(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (mime, raw) =
+            assets::decode_data_url(&mask_data_url).ok_or_else(|| "蒙版数据格式无效".to_string())?;
+        if mime != "image/png" {
+            return Err("蒙版必须是 PNG 图片".to_string());
         }
-    }
-    runs::save_asset(&state, &asset).map_err(|error| error.message)?;
-    Ok(json!({
-        "assetId": asset.id,
-        "mime": asset.mime,
-        "path": asset.path,
-        "width": width,
-        "height": height,
-    }))
+        let connection = db::open(&db_path(&owned)?)?;
+        let source = production::repository::require_project_asset(&connection, &project_id, &source_asset_id)
+            .map_err(|error| error.to_string())?;
+        let source_path = assets::absolute_path(&owned.data_dir, &source.path)?;
+        let source_bytes = std::fs::read(&source_path).map_err(|error| error.to_string())?;
+        let (width, height) = mask::ensure_same_size(&source_bytes, &raw)?;
+        let png = mask::normalize_mask(&raw)?;
+        let provenance = json!({
+            "projectId": project_id,
+            "nodeId": node_id,
+            "nodeType": node_type,
+            "sourceAssetId": source_asset_id,
+            "kind": "mask",
+        });
+        let mut asset = assets::store_bytes(&owned.data_dir, &png, "image", "image/png", provenance)?;
+        asset.width = Some(width);
+        asset.height = Some(height);
+        if let Ok(thumb) = sheet::thumbnail(&png, 512) {
+            let relative = format!("thumbs/{}/{}.png", &asset.id[0..2], asset.id);
+            if let Ok(thumb_path) = assets::write_derived(&owned.data_dir, &relative, &thumb) {
+                asset.thumb_path = Some(thumb_path);
+            }
+        }
+        runs::save_asset(&owned, &asset).map_err(|error| error.message)?;
+        Ok(json!({
+            "assetId": asset.id,
+            "mime": asset.mime,
+            "path": asset.path,
+            "width": width,
+            "height": height,
+        }))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -1829,7 +1876,7 @@ pub struct ImportedPaths {
 
 /// 按裸文件路径导入素材：前端拖拽文件拿到的是路径，没有 grant 可用。
 #[tauri::command]
-fn import_media_paths(
+async fn import_media_paths(
     project_id: String,
     paths: Vec<String>,
     state: State<'_, AppState>,
@@ -1837,22 +1884,27 @@ fn import_media_paths(
     if paths.is_empty() || paths.len() > 20 {
         return Err("MEDIA_BATCH_LIMIT".into());
     }
-    let mut imported = Vec::new();
-    let mut failed = Vec::new();
-    for path in paths {
-        match media::ingest::ingest_path(&state, &project_id, std::path::Path::new(&path)) {
-            Ok(asset) => imported.push(ImportedPath {
-                asset_id: asset.asset_id,
-                display_name: asset.display_name,
-                kind: asset.kind,
-            }),
-            Err(error) => failed.push(FailedPath {
-                path,
-                code: error.code(),
-            }),
+    let owned = clone_state(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut imported = Vec::new();
+        let mut failed = Vec::new();
+        for path in paths {
+            match media::ingest::ingest_path(&owned, &project_id, std::path::Path::new(&path)) {
+                Ok(asset) => imported.push(ImportedPath {
+                    asset_id: asset.asset_id,
+                    display_name: asset.display_name,
+                    kind: asset.kind,
+                }),
+                Err(error) => failed.push(FailedPath {
+                    path,
+                    code: error.code(),
+                }),
+            }
         }
-    }
-    Ok(ImportedPaths { imported, failed })
+        Ok(ImportedPaths { imported, failed })
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// 把一段图片字节存成项目素材（截图粘贴用）。
@@ -1968,35 +2020,40 @@ fn cancel_media_task(
 }
 
 #[tauri::command]
-fn extract_media_frame(
+async fn extract_media_frame(
     project_id: String,
     asset_id: String,
     selector: media::derive::FrameSelector,
     state: State<'_, AppState>,
 ) -> Result<media::derive::DerivedFrame, String> {
-    let db_path = state.db_path.lock().map_err(|_| "db lock".to_string())?.clone();
-    let connection = db::open(&db_path)?;
-    let source = production::repository::require_project_asset(&connection, &project_id, &asset_id).map_err(|error| error.to_string())?;
-    if source.kind != "video" { return Err("MEDIA_FRAME_SOURCE_NOT_VIDEO".into()); }
-    let source_path = assets::absolute_path(&state.data_dir, &source.path)?;
-    let ffmpeg = media::render::configured_ffmpeg().ok_or("MEDIA_TOOL_UNAVAILABLE:ffmpeg")?;
-    let ffprobe = media::probe::configured_ffprobe().ok_or("MEDIA_TOOL_UNAVAILABLE:ffprobe")?;
-    let key = media::derive::derivation_key(&asset_id, &selector, 1);
-    let staging = state.data_dir.join(".staging").join(format!("frame-{key}"));
-    std::fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
-    let output = staging.join("frame.png");
-    let actual_ticks = media::derive::extract_frame(&ffmpeg, &ffprobe, &source_path, &selector, &output, &|| false)?;
-    let bytes = std::fs::read(&output).map_err(|error| error.to_string())?;
-    let mut derived = assets::store_bytes(&state.data_dir, &bytes, "image", "image/png", json!({"projectId":project_id,"sourceAssetId":asset_id,"kind":"derived-frame","selector":selector,"actualTicks":actual_ticks,"derivationKey":key}))?;
-    let decoded = image::ImageReader::open(&assets::absolute_path(&state.data_dir, &derived.path)?).map_err(|error| error.to_string())?.with_guessed_format().map_err(|error| error.to_string())?.decode().map_err(|error| error.to_string())?;
-    derived.width = Some(decoded.width()); derived.height = Some(decoded.height());
-    let mut connection = db::open(&db_path)?;
-    let transaction = connection.transaction().map_err(|error| error.to_string())?;
-    transaction.execute("INSERT INTO assets (id,kind,path,mime,bytes,width,height,payload,created_at) VALUES (?1,'image',?2,'image/png',?3,?4,?5,?6,?7) ON CONFLICT(id) DO NOTHING", params![derived.id,derived.path,derived.bytes,derived.width,derived.height,serde_json::to_string(&derived).map_err(|error| error.to_string())?,derived.created_at]).map_err(|error| error.to_string())?;
-    production::repository::record_asset_membership(&transaction,&project_id,&derived,&production::repository::AssetOrigin{kind:"frame-extract".into(),reference:Some(asset_id.clone())}).map_err(|error| error.to_string())?;
-    transaction.commit().map_err(|error| error.to_string())?;
-    let _ = std::fs::remove_dir_all(staging);
-    Ok(media::derive::DerivedFrame { asset_id: derived.id, source_asset_id: asset_id, actual_ticks })
+    let owned = clone_state(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let db_path = owned.db_path.lock().map_err(|_| "db lock".to_string())?.clone();
+        let connection = db::open(&db_path)?;
+        let source = production::repository::require_project_asset(&connection, &project_id, &asset_id).map_err(|error| error.to_string())?;
+        if source.kind != "video" { return Err("MEDIA_FRAME_SOURCE_NOT_VIDEO".into()); }
+        let source_path = assets::absolute_path(&owned.data_dir, &source.path)?;
+        let ffmpeg = media::render::configured_ffmpeg().ok_or("MEDIA_TOOL_UNAVAILABLE:ffmpeg")?;
+        let ffprobe = media::probe::configured_ffprobe().ok_or("MEDIA_TOOL_UNAVAILABLE:ffprobe")?;
+        let key = media::derive::derivation_key(&asset_id, &selector, 1);
+        let staging = owned.data_dir.join(".staging").join(format!("frame-{key}"));
+        std::fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
+        let output = staging.join("frame.png");
+        let actual_ticks = media::derive::extract_frame(&ffmpeg, &ffprobe, &source_path, &selector, &output, &|| false)?;
+        let bytes = std::fs::read(&output).map_err(|error| error.to_string())?;
+        let mut derived = assets::store_bytes(&owned.data_dir, &bytes, "image", "image/png", json!({"projectId":project_id,"sourceAssetId":asset_id,"kind":"derived-frame","selector":selector,"actualTicks":actual_ticks,"derivationKey":key}))?;
+        let decoded = image::ImageReader::open(&assets::absolute_path(&owned.data_dir, &derived.path)?).map_err(|error| error.to_string())?.with_guessed_format().map_err(|error| error.to_string())?.decode().map_err(|error| error.to_string())?;
+        derived.width = Some(decoded.width()); derived.height = Some(decoded.height());
+        let mut connection = db::open(&db_path)?;
+        let transaction = connection.transaction().map_err(|error| error.to_string())?;
+        transaction.execute("INSERT INTO assets (id,kind,path,mime,bytes,width,height,payload,created_at) VALUES (?1,'image',?2,'image/png',?3,?4,?5,?6,?7) ON CONFLICT(id) DO NOTHING", params![derived.id,derived.path,derived.bytes,derived.width,derived.height,serde_json::to_string(&derived).map_err(|error| error.to_string())?,derived.created_at]).map_err(|error| error.to_string())?;
+        production::repository::record_asset_membership(&transaction,&project_id,&derived,&production::repository::AssetOrigin{kind:"frame-extract".into(),reference:Some(asset_id.clone())}).map_err(|error| error.to_string())?;
+        transaction.commit().map_err(|error| error.to_string())?;
+        let _ = std::fs::remove_dir_all(staging);
+        Ok(media::derive::DerivedFrame { asset_id: derived.id, source_asset_id: asset_id, actual_ticks })
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -2189,7 +2246,7 @@ async fn start_media_export(
 ) -> Result<media::ingest::MediaTask, String> {
     if request_id.trim().is_empty() || request_id.len() > 200 { return Err("MEDIA_REQUEST_ID_INVALID".into()); }
     let db_path = state.db_path.lock().map_err(|_| "db lock".to_string())?.clone();
-    let connection = db::open(&db_path)?;
+    let mut connection = db::open(&db_path)?;
     let payload_text: String = connection.query_row("SELECT payload FROM media_exports WHERE export_id=?1", [&preview_id], |row| row.get(0)).map_err(|_| "EXPORT_PREVIEW_NOT_FOUND".to_string())?;
     let payload: Value = serde_json::from_str(&payload_text).map_err(|_| "EXPORT_PREVIEW_INVALID".to_string())?;
     let project_id = payload["projectId"].as_str().ok_or("EXPORT_PREVIEW_INVALID")?.to_string();
@@ -2200,7 +2257,6 @@ async fn start_media_export(
     let target = media::grants::FileGrantStore.resolve_export_target(&target_grant, &project_id).map_err(|error| error.to_string())?;
     let target_path = target.to_string_lossy().to_string();
     if target.extension().and_then(|value| value.to_str()) != Some("mp4") { return Err("EXPORT_TARGET_INVALID".into()); }
-    let status: String = connection.query_row("SELECT status FROM media_exports WHERE export_id=?1", [&preview_id], |row| row.get(0)).map_err(|error| error.to_string())?;
     let timeline_id = payload["timelineId"].as_str().ok_or("EXPORT_PREVIEW_INVALID")?.to_string();
     let edit_hash = payload["editHash"].as_str().ok_or("EXPORT_PREVIEW_INVALID")?.to_string();
     let total_ticks = payload["totalTicks"].as_i64().unwrap_or(0);
@@ -2217,34 +2273,47 @@ async fn start_media_export(
     };
     media::export_task::start(&snapshot, &edit_hash, &acknowledged_issue_ids).map_err(|error| error.to_string())?;
     let warnings = snapshot.warnings.clone();
-    let existing: Option<media::ingest::MediaTask> = connection.query_row("SELECT id,project_id,kind,status,payload,created_at,updated_at FROM media_tasks WHERE project_id=?1 AND request_id=?2", params![project_id, request_id], |row| {
+    // 读导出状态 → 幂等/冲突检查 → 插入任务 → 更新状态必须放在同一个 Immediate 事务里：
+    // 否则两个不同 request_id 并发调用会各自看到 preview 状态，对同一个预览各起一次导出。
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| error.to_string())?;
+    let status: String = transaction.query_row("SELECT status FROM media_exports WHERE export_id=?1", [&preview_id], |row| row.get(0)).map_err(|error| error.to_string())?;
+    let existing: Option<media::ingest::MediaTask> = transaction.query_row("SELECT id,project_id,kind,status,payload,created_at,updated_at FROM media_tasks WHERE project_id=?1 AND request_id=?2", params![project_id, request_id], |row| {
         let raw: String = row.get(4)?;
         let parsed: Value = serde_json::from_str(&raw).unwrap_or_default();
         Ok(media::ingest::MediaTask { id: row.get(0)?, project_id: row.get(1)?, kind: row.get(2)?, status: row.get(3)?, asset_id: None, payload: parsed, created_at: row.get(5)?, updated_at: row.get(6)? })
     }).ok();
     if let Some(task) = existing {
-        if task.payload["previewId"] == preview_id && task.payload["targetPath"] == target_path { return Ok(task); }
+        if task.payload["previewId"] == preview_id && task.payload["targetPath"] == target_path {
+            transaction.commit().map_err(|error| error.to_string())?;
+            return Ok(task);
+        }
         return Err("MEDIA_EXPORT_REQUEST_CONFLICT".into());
     }
     if status != "preview" { return Err("EXPORT_PREVIEW_ALREADY_USED".into()); }
     let task_id = format!("export_{}", uuid::Uuid::new_v4());
     let now = Utc::now().to_rfc3339();
     let task_payload = json!({"requestId":request_id,"previewId":preview_id,"targetPath":target_path,"timelineId":timeline_id,"editHash":edit_hash,"totalTicks":total_ticks,"acknowledgedWarnings":warnings});
-    if let Err(error) = connection.execute("INSERT INTO media_tasks (id,project_id,request_id,kind,status,payload,created_at,updated_at) VALUES (?1,?2,?3,'export','queued',?4,?5,?5)", params![task_id, project_id, request_id, task_payload.to_string(), now]) {
+    if let Err(error) = transaction.execute("INSERT INTO media_tasks (id,project_id,request_id,kind,status,payload,created_at,updated_at) VALUES (?1,?2,?3,'export','queued',?4,?5,?5)", params![task_id, project_id, request_id, task_payload.to_string(), now]) {
         if error.to_string().contains("UNIQUE constraint failed") {
-            if let Ok(task) = connection.query_row("SELECT id,project_id,kind,status,payload,created_at,updated_at FROM media_tasks WHERE project_id=?1 AND request_id=?2", params![project_id,request_id], |row| {
+            if let Ok(task) = transaction.query_row("SELECT id,project_id,kind,status,payload,created_at,updated_at FROM media_tasks WHERE project_id=?1 AND request_id=?2", params![project_id,request_id], |row| {
                 let raw: String = row.get(4)?; let parsed: Value = serde_json::from_str(&raw).unwrap_or_default();
                 Ok(media::ingest::MediaTask { id: row.get(0)?, project_id: row.get(1)?, kind: row.get(2)?, status: row.get(3)?, asset_id: None, payload: parsed, created_at: row.get(5)?, updated_at: row.get(6)? })
             }) {
-                if task.payload["previewId"] == preview_id && task.payload["targetPath"] == target_path { return Ok(task); }
+                if task.payload["previewId"] == preview_id && task.payload["targetPath"] == target_path {
+                    transaction.commit().map_err(|error| error.to_string())?;
+                    return Ok(task);
+                }
                 return Err("MEDIA_EXPORT_REQUEST_CONFLICT".into());
             }
         }
         return Err(error.to_string());
     }
-    connection.execute("UPDATE media_exports SET status='queued',payload=json_set(payload,'$.taskId',?2,'$.targetPath',?3),updated_at=?4 WHERE export_id=?1", params![preview_id, task_id, target_path, now]).map_err(|error| error.to_string())?;
-    connection.execute("UPDATE media_tasks SET status='running',updated_at=?2 WHERE id=?1", params![task_id,Utc::now().to_rfc3339()]).map_err(|error| error.to_string())?;
-    connection.execute("UPDATE media_exports SET status='rendering',updated_at=?2 WHERE export_id=?1", params![preview_id,Utc::now().to_rfc3339()]).map_err(|error| error.to_string())?;
+    transaction.execute("UPDATE media_exports SET status='queued',payload=json_set(payload,'$.taskId',?2,'$.targetPath',?3),updated_at=?4 WHERE export_id=?1", params![preview_id, task_id, target_path, now]).map_err(|error| error.to_string())?;
+    transaction.execute("UPDATE media_tasks SET status='running',updated_at=?2 WHERE id=?1", params![task_id,Utc::now().to_rfc3339()]).map_err(|error| error.to_string())?;
+    transaction.execute("UPDATE media_exports SET status='rendering',updated_at=?2 WHERE export_id=?1", params![preview_id,Utc::now().to_rfc3339()]).map_err(|error| error.to_string())?;
+    transaction.commit().map_err(|error| error.to_string())?;
     let state_owned = AppState { db_path: Mutex::new(db_path), data_dir: state.data_dir.clone() };
     let preview_id_owned = preview_id.clone();
     let project_id_owned = project_id.clone();
@@ -2390,36 +2459,27 @@ async fn import_legacy_project(
 ///
 /// 路径校验与文件写入都在 Rust 侧完成：渲染进程只能给一个目标路径，不能决定写到哪。
 #[tauri::command]
-fn export_project(
+async fn export_project(
     project_id: String,
     path: String,
     include_assets: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<export::ExportSummary, String> {
-    export::export_project(
-        &state,
-        &project_id,
-        std::path::Path::new(&path),
-        include_assets.unwrap_or(false),
-    )
+    let owned = clone_state(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        export::export_project(
+            &owned,
+            &project_id,
+            std::path::Path::new(&path),
+            include_assets.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 pub fn run() {
     tauri::Builder::default()
-        .register_asynchronous_uri_scheme_protocol(
-            "frameforge-media",
-            |context, request, responder| {
-                let app = context.app_handle().clone();
-                let window_label = context.webview_label().to_string();
-                std::thread::spawn(move || {
-                    responder.respond(media::access::serve_media_request(
-                        &app,
-                        &window_label,
-                        request,
-                    ))
-                });
-            },
-        )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -2435,6 +2495,9 @@ pub fn run() {
                 db_path: Mutex::new(db_path),
                 data_dir: app_data.clone(),
             });
+            // 媒体走本机回环 HTTP 流式服务（自定义协议只能整块返回，大视频会占满内存）。
+            media::access::start_media_server(app.handle().clone())
+                .map_err(std::io::Error::other)?;
             {
                 let handle = app.handle().clone();
                 let state = app.state::<AppState>();
@@ -2464,6 +2527,9 @@ pub fn run() {
             list_studio_projects,
             save_studio_project,
             delete_studio_project,
+            list_prompt_templates,
+            save_prompt_template,
+            delete_prompt_template,
             list_boards,
             load_board,
             save_board,
@@ -2997,6 +3063,33 @@ mod tests {
         std::fs::remove_file(&body).unwrap();
         let error = add_project_asset_data(&mut connection, dir.path(), "p1", asset_id).unwrap_err();
         assert!(error.contains("还原"), "{error}");
+    }
+
+    /// 恢复素材要看 provenance.projectId：其它项目的素材不能收进当前项目；无归属的旧素材保持兼容。
+    #[test]
+    fn add_project_asset_rejects_foreign_provenance() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite3");
+        let mut connection = db::open(&path).unwrap();
+        seed_project(&connection, "p2");
+        let asset_id = "asset-p2";
+        connection
+            .execute(
+                "UPDATE assets SET payload=?1 WHERE id=?2",
+                [
+                    r#"{"id":"asset-p2","kind":"video","path":"cas/video.mp4","thumbPath":null,"proxyPath":null,"mime":"video/mp4","width":null,"height":null,"duration":null,"bytes":1,"createdAt":"now","provenance":{"projectId":"p2"}}"#,
+                    asset_id,
+                ],
+            )
+            .unwrap();
+        let body = dir.path().join("cas/video.mp4");
+        std::fs::create_dir_all(body.parent().unwrap()).unwrap();
+        std::fs::write(&body, b"x").unwrap();
+
+        let error = add_project_asset_data(&mut connection, dir.path(), "p1", asset_id).unwrap_err();
+        assert_eq!(error, "ASSET_NOT_IN_PROJECT");
+        // 归属项目自己可以恢复。
+        add_project_asset_data(&mut connection, dir.path(), "p2", asset_id).unwrap();
     }
 
     /// 引用情况要能区分「在不在库里」和「有没有节点在用」。

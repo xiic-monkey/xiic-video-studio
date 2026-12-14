@@ -311,6 +311,27 @@ describe('run controller', () => {
     expect(Object.keys(useRunStore.getState().runs)).toHaveLength(0);
   });
 
+  it('批量运行按确认顺序逐个执行，不会只跑第一个', async () => {
+    loadBoard(makeDoc([
+      node('i', 'image', { prompt: '海报' }),
+      node('j', 'image', { prompt: '另一张' }),
+    ], []));
+
+    await useRunController.getState().requestRunBatch(['i', 'j']);
+    // 一次只准备一个：先等用户确认 i。
+    expect(useRunController.getState().pending?.nodeId).toBe('i');
+    expect(startCalls()).toHaveLength(0);
+
+    await useRunController.getState().confirmRun();
+    expect(startCalls()).toHaveLength(1);
+    // 确认后自动续上队列里的下一个。
+    expect(useRunController.getState().pending?.nodeId).toBe('j');
+
+    await useRunController.getState().confirmRun();
+    expect(startCalls()).toHaveLength(2);
+    expect(useRunController.getState().pending).toBeUndefined();
+  });
+
   it('ignores another run request while a confirmation is pending', async () => {
     loadBoard(makeDoc(
       [node('i', 'image', { prompt: '海报' }), node('j', 'image', { prompt: '另一张' })],

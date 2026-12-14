@@ -18,6 +18,16 @@ const openStack: number[] = [];
 let nextDialogId = 1;
 
 /**
+ * 当前是否有任意应用内弹窗打开。
+ *
+ * 画布快捷键（删除/撤销/复制等）在弹窗打开时必须整体让路：
+ * 弹窗里的 Backspace 不能把背景画布上选中的节点删掉。
+ */
+export function hasOpenDialog(): boolean {
+  return openStack.length > 0;
+}
+
+/**
  * 弹窗全部关掉后把发号器归位。
  *
  * 不归位的话，层级会随会话时长一路涨上去，最后压过 toast 之类的固定层级。

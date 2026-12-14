@@ -94,8 +94,9 @@ describe('tauri bridge', () => {
   });
 
   it('opens a project scoped media grant', async () => {
-    invoke.mockResolvedValue({ url: 'frameforge-media://mg_1', expiresAt: '2026-11-22T00:00:00Z' });
-    await expect(assetUrl('project_1', 'asset_1')).resolves.toBe('frameforge-media://mg_1');
+    const url = 'http://127.0.0.1:43210/mg_1';
+    invoke.mockResolvedValue({ url, expiresAt: '2026-11-22T00:00:00Z' });
+    await expect(assetUrl('project_1', 'asset_1')).resolves.toBe(url);
     expect(invoke).toHaveBeenCalledWith('open_project_media', {
       projectId: 'project_1', assetId: 'asset_1', rendition: 'original',
     });

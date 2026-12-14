@@ -14,6 +14,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-ink',
     label: '国风水墨',
     group: '国风',
+    family: '古装历史',
+    visualFamily: '国风',
     line: '写意留白，五色墨韵，适合古装与诗意短剧',
     guide: {
       genre: '国风古装短剧',
@@ -29,6 +31,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-dunhuang',
     label: '敦煌壁画',
     group: '国风',
+    family: '古装历史',
+    visualFamily: '国风',
     line: '矿物重彩，飞天飘带，戏剧性强',
     guide: {
       genre: '国风传奇短剧',
@@ -44,6 +48,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-gongbi',
     label: '工笔花鸟',
     group: '国风',
+    family: '古装历史',
+    visualFamily: '国风',
     line: '绢本细笔设色，安静精致',
     guide: {
       genre: '国风文艺短剧',
@@ -59,6 +65,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-cyber-sino',
     label: '赛博国风',
     group: '国风',
+    family: '科幻',
+    visualFamily: '国风',
     line: '雨夜霓虹里的飞檐斗拱，中式科幻',
     guide: {
       genre: '国风科幻短剧',
@@ -74,6 +82,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-guofeng-real',
     label: '写实国风',
     group: '国风',
+    family: '古装历史',
+    visualFamily: '国风',
     line: '实拍质感＋东方审美，最稳妥的国风',
     guide: {
       genre: '东方古装短剧',
@@ -89,6 +99,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-xianxia',
     label: '仙侠古装',
     group: '国风',
+    family: '仙侠武侠',
+    visualFamily: '国风',
     line: '灵光云雾，衣袂飘飘，适合玄幻短剧',
     guide: {
       genre: '东方仙侠短剧',
@@ -106,6 +118,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-western-fantasy',
     label: '西方奇幻',
     group: '奇幻',
+    family: '奇幻神话',
+    visualFamily: '奇幻',
     line: '石砌城堡与魔法阵，史诗级世界观',
     guide: {
       genre: '西方奇幻短剧',
@@ -121,6 +135,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-eastern-fantasy',
     label: '东方奇幻',
     group: '奇幻',
+    family: '奇幻神话',
+    visualFamily: '奇幻',
     line: '山海秘境，云雾与灵兽',
     guide: {
       genre: '东方奇幻短剧',
@@ -136,6 +152,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-dark-fantasy',
     label: '暗黑奇幻',
     group: '奇幻',
+    family: '奇幻神话',
+    visualFamily: '奇幻',
     line: '低照度压迫感，血与锈',
     guide: {
       genre: '暗黑奇幻短剧',
@@ -151,6 +169,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-steampunk',
     label: '蒸汽朋克',
     group: '奇幻',
+    family: '科幻',
+    visualFamily: '奇幻',
     line: '黄铜齿轮与蒸汽，机械维多利亚',
     guide: {
       genre: '蒸汽朋克短剧',
@@ -166,6 +186,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-gothic',
     label: '暗黑哥特',
     group: '奇幻',
+    family: '奇幻神话',
+    visualFamily: '奇幻',
     line: '低照度冷调，暗部压得住',
     guide: {
       genre: '暗黑幻想短剧',
@@ -183,6 +205,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-cyber',
     label: '赛博朋克',
     group: '科幻',
+    family: '科幻',
+    visualFamily: '科幻',
     line: '霓虹湿反射，高密度信息',
     guide: {
       genre: '科幻短剧',
@@ -198,6 +222,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-scifi-hard',
     label: '硬核科幻',
     group: '科幻',
+    family: '科幻',
+    visualFamily: '科幻',
     line: '工业可信，设备有重量',
     guide: {
       genre: '硬科幻短剧',
@@ -213,6 +239,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-wasteland',
     label: '末世废土',
     group: '科幻',
+    family: '末世灾难',
+    visualFamily: '科幻',
     line: '沙尘与锈铁，人类退守',
     guide: {
       genre: '末世废土短剧',
@@ -228,6 +256,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-zombie',
     label: '丧尸末日',
     group: '科幻',
+    family: '末世灾难',
+    visualFamily: '科幻',
     line: '生存压迫感，血污与暗夜',
     guide: {
       genre: '丧尸末日短剧',
@@ -243,6 +273,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-mecha',
     label: '机甲战斗',
     group: '科幻',
+    family: '科幻',
+    visualFamily: '科幻',
     line: '钢铁巨物，重量与火花',
     guide: {
       genre: '机甲战斗短剧',
@@ -260,6 +292,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-cinema',
     label: '写实电影',
     group: '都市现实',
+    family: '都市现实',
+    visualFamily: '写实',
     line: '冷调都市，35mm 质感，短剧主力调性',
     guide: {
       genre: '都市现实题材短剧',
@@ -275,6 +309,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-hk',
     label: '都市港风',
     group: '都市现实',
+    family: '都市现实',
+    visualFamily: '写实',
     line: '九十年代港片，霓虹与暖黄',
     guide: {
       genre: '都市剧情短剧',
@@ -290,6 +326,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-suspense',
     label: '悬疑犯罪',
     group: '都市现实',
+    family: '悬疑恐怖',
+    visualFamily: '写实',
     line: '冷灰压抑，光是唯一线索',
     guide: {
       genre: '悬疑犯罪短剧',
@@ -305,6 +343,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-horror',
     label: '恐怖民俗',
     group: '都市现实',
+    family: '悬疑恐怖',
+    visualFamily: '恐怖',
     line: '中式民俗，影子比人可怕',
     guide: {
       genre: '民俗恐怖短剧',
@@ -320,6 +360,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-workplace',
     label: '职场都市',
     group: '都市现实',
+    family: '都市现实',
+    visualFamily: '写实',
     line: '玻璃幕墙与冷白光，干净利落',
     guide: {
       genre: '职场都市短剧',
@@ -335,6 +377,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-campus',
     label: '校园青春',
     group: '都市现实',
+    family: '都市现实',
+    visualFamily: '写实',
     line: '自然光与旧校舍，干净清爽',
     guide: {
       genre: '校园青春短剧',
@@ -352,6 +396,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-anime',
     label: '日系动画',
     group: '动画',
+    family: '动画二次元',
+    visualFamily: '动画',
     line: '赛璐璐平涂，角色辨识度高',
     guide: {
       genre: '日系动画短剧',
@@ -367,6 +413,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-3d',
     label: '3D 动画',
     group: '动画',
+    family: '动画二次元',
+    visualFamily: '动画',
     line: '皮克斯式三维，造型讨喜',
     guide: {
       genre: '三维动画短剧',
@@ -382,6 +430,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-guoman',
     label: '国漫仙侠',
     group: '动画',
+    family: '仙侠武侠',
+    visualFamily: '动画',
     line: '东方三维动画，发光与云海',
     guide: {
       genre: '国漫仙侠短剧',
@@ -399,6 +449,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-han',
     label: '韩系写真',
     group: '写实时尚',
+    family: '写实生活',
+    visualFamily: '写实',
     line: '柔光高调，干净奶油色',
     guide: {
       genre: '时尚写真短剧',
@@ -414,6 +466,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-wedding',
     label: '婚纱',
     group: '写实时尚',
+    family: '写实生活',
+    visualFamily: '写实',
     line: '柔光人像，白纱与花艺',
     guide: {
       genre: '婚纱短剧',
@@ -429,6 +483,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-documentary',
     label: '纪实影像',
     group: '写实时尚',
+    family: '写实生活',
+    visualFamily: '写实',
     line: '手持抓拍，自然光，最像生活',
     guide: {
       genre: '纪实短剧',
@@ -444,6 +500,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-retro',
     label: '复古年代',
     group: '写实时尚',
+    family: '都市现实',
+    visualFamily: '写实',
     line: '老照片质感，八十年代日常',
     guide: {
       genre: '年代怀旧短剧',
@@ -459,6 +517,8 @@ export const STYLE_PACKS: StylePack[] = [
     id: 'pack-food',
     label: '美食治愈',
     group: '写实时尚',
+    family: '都市现实',
+    visualFamily: '写实',
     line: '暖调食欲特写，蒸汽与油光',
     guide: {
       genre: '美食治愈短剧',

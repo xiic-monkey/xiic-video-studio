@@ -115,7 +115,14 @@ export function StudioApp() {
   // 换画布后从服务端重新取一份，而不是用 studioStore 里的快照：
   // 快照的 revision 可能早于服务端那一份，拿它保存会撞修订冲突。
   useEffect(() => {
-    if (!booted || !currentBoardId) return;
+    if (!booted) return;
+    if (!currentBoardId) {
+      // 当前项目已经没有画布（删掉最后一块、或切到空项目）：清空画布状态，
+      // 否则下面仍会按旧 board 渲染并允许编辑一块已经不存在 / 不属于当前项目的画布。
+      useBoardStore.getState().reset();
+      setView((current) => (current === 'canvas' ? 'library' : current));
+      return;
+    }
     if (useBoardStore.getState().board?.id === currentBoardId) return;
     let alive = true;
     void loadBoard(currentBoardId).then((fresh) => {
@@ -127,23 +134,31 @@ export function StudioApp() {
 
   const project = projects.find((item) => item.id === currentProjectId);
 
-  const openBoard = useCallback(async (id: string) => {
+  // 切换画布/项目或关闭前把未保存内容落库。第一次保存期间如果又产生了编辑，
+  // 再补一次：否则切走后这批编辑会跟着旧画布一起丢掉。
+  const flushPending = useCallback(async () => {
     await useBoardStore.getState().flush();
+    if (useBoardStore.getState().saveError) return;
+    if (useBoardStore.getState().dirty) await useBoardStore.getState().flush();
+  }, []);
+
+  const openBoard = useCallback(async (id: string) => {
+    await flushPending();
     const next = await selectBoard(id);
     if (next) {
       useBoardStore.getState().load(next);
       setView('canvas');
     }
-  }, [selectBoard]);
+  }, [flushPending, selectBoard]);
 
   const changeProject = useCallback(async (id: string) => {
-    await useBoardStore.getState().flush();
+    await flushPending();
     await selectProject(id);
-  }, [selectProject]);
+  }, [flushPending, selectProject]);
 
   const addBoard = useCallback(async (event: React.FormEvent) => {
     event.preventDefault();
-    await useBoardStore.getState().flush();
+    await flushPending();
     const next = await createBoard(newBoardName);
     setNewBoardName('');
     setCreating(false);
@@ -151,7 +166,7 @@ export function StudioApp() {
       useBoardStore.getState().load(next);
       setView('canvas');
     }
-  }, [createBoard, newBoardName]);
+  }, [createBoard, flushPending, newBoardName]);
 
   const deleteBoardById = useCallback(async (id: string, name: string) => {
     const confirmed = await confirmAction({
@@ -163,13 +178,13 @@ export function StudioApp() {
     });
     if (!confirmed) return;
     // 删的是当前画布时，先把未保存内容落库，避免误把别的画布的改动写进去。
-    if (useBoardStore.getState().board?.id === id) await useBoardStore.getState().flush();
+    if (useBoardStore.getState().board?.id === id) await flushPending();
     try {
       await removeBoard(id);
     } catch (issue) {
       useStudioStore.getState().setError(issue instanceof Error ? issue.message : String(issue));
     }
-  }, [removeBoard]);
+  }, [flushPending, removeBoard]);
 
   // Cmd/Ctrl+S 立即保存：防抖保存最长要等 700ms，用户主动保存时不该再等。
   // 上次保存失败过就走重试路径：取回服务端最新修订号重新落库，而不是又撞一次同样的冲突。

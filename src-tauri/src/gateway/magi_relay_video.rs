@@ -10,13 +10,18 @@
 //! 列表，而是 `image_urls` / `video_urls` / `audio_urls` 三个数组；
 //! 分辨率字段叫 `quality` 而不是 `resolution`；比例叫 `aspect_ratio`。
 //!
-//! 三种输入模式由**模型 id** 区分，而不是由参数区分：
-//! - `magi-2-text-to-video`：只有提示词，不接受任何素材；
-//! - `magi-2-image-to-video`：首帧 / 首尾帧，`image_urls` 传 1–2 张；
-//! - `magi-2-reference-to-video`：全能参考，三类素材各传自己的数组。
+//! 三种输入模式的语义：
+//! - 文生视频：只有提示词，不接受任何素材；
+//! - 图生视频：首帧 / 首尾帧，`image_urls` 传 1–2 张；
+//! - 全能参考：参考图 / 参考视频 / 参考音频，三类素材各传自己的数组。
+//!
+//! 模式判定：模型 id 带明确后缀（`text` / `image` / `reference` 一类）时以 id 为准，
+//! 与模型目录声明的能力保持一致；只有认不出 id（如直接叫 `magi-2`）时才按
+//! `request.inputs` 的实际构成兜底（无输入 → 文生，有视频 / 音频 → 全能参考，
+//! 只有图片 → 图生）。
 use super::{
     join_path, prompt_with_negative, read_json, AdapterResult, AppError, AssetPayload,
-    CapabilityRequest, JobStatus, ModelConfig, ProviderRuntime,
+    CapabilityRequest, JobStatus, ModelConfig, PreparedInput, ProviderRuntime,
 };
 use serde_json::{json, Value};
 
@@ -34,27 +39,51 @@ const MAX_DURATION: i64 = 30;
 /// 只有 1080p 一档，中转侧统一叫 quality。
 const ALLOWED_QUALITIES: [&str; 1] = ["1080p"];
 
-/// 模型 id 的后缀 → 输入模式。中转靠模型 id 区分文生 / 图生 / 参考生。
-#[derive(PartialEq, Clone, Copy)]
+/// 全能参考模式的素材上限（与模型目录里的全能参考声明一致：10 图 / 5 视频 / 5 音频）。
+const MAX_REFERENCE_IMAGES: usize = 10;
+const MAX_REFERENCE_VIDEOS: usize = 5;
+const MAX_REFERENCE_AUDIOS: usize = 5;
+
+/// 输入模式：文生 / 图生（首尾帧）/ 全能参考。
+#[derive(Debug, PartialEq, Clone, Copy)]
 enum Mode {
     Text,
     Image,
     Reference,
 }
 
-/// 从模型 id 判断输入模式。认不出来时按文生视频处理。
+/// 从模型 id 与输入构成判断输入模式。
 ///
-/// 中转侧的模型 id 一般带明确后缀（`magi-2-image-to-video` 这类），
-/// 但也有直接叫 `magi-2` 的——那家靠参数区分，模式交给下面的兜底逻辑。
-fn mode_of(model_id: &str) -> Mode {
+/// 中转的模型目录按 id 明确区分文生 / 图生 / 全能参考：`id` 带明确后缀时以 id 为准，
+/// 否则 `magi-2-text-to-video` 带图会被当成图生放行。只有认不出 id（如直接叫 `magi-2`）
+/// 时才按 `request.inputs` 实际构成兜底：无输入 → 文生，有视频 / 音频 → 全能参考，
+/// 只有图片 → 图生。
+fn mode_of(model_id: &str, inputs: &[PreparedInput]) -> Mode {
     let id = model_id.to_ascii_lowercase();
     if id.contains("reference") {
-        Mode::Reference
-    } else if id.contains("image") || id.contains("i2v") || id.contains("first") || id.contains("frame") {
-        Mode::Image
-    } else {
-        Mode::Text
+        return Mode::Reference;
     }
+    if id.contains("image") || id.contains("i2v") || id.contains("first") || id.contains("frame") {
+        return Mode::Image;
+    }
+    if id.contains("text") || id.contains("t2v") {
+        return Mode::Text;
+    }
+    if inputs
+        .iter()
+        .any(|input| matches!(input.role.as_str(), "reference_video" | "reference_audio"))
+    {
+        return Mode::Reference;
+    }
+    if inputs.iter().any(|input| {
+        matches!(
+            input.role.as_str(),
+            "first_frame" | "last_frame" | "reference_image"
+        )
+    }) {
+        return Mode::Image;
+    }
+    Mode::Text
 }
 
 pub async fn execute(
@@ -66,9 +95,9 @@ pub async fn execute(
     let submit_path = model
         .and_then(|item| default_string(&item.defaults, "submitPath"))
         .unwrap_or_else(|| DEFAULT_SUBMIT_PATH.to_string());
-    let mode = mode_of(&request.model);
+    let mode = mode_of(&request.model, &request.inputs);
 
-    // 文生视频模型不接受素材：带了就直接报错，别让用户等一个失败的任务。
+    // 文生视频不接受素材：带了未知角色素材也直接报错，别让用户等一个失败的任务。
     if mode == Mode::Text && !request.inputs.is_empty() {
         return Err(AppError::new(
             "CAP_UNSUPPORTED_INPUT",
@@ -80,9 +109,18 @@ pub async fn execute(
     let mut image_urls: Vec<String> = Vec::new();
     let mut video_urls: Vec<String> = Vec::new();
     let mut audio_urls: Vec<String> = Vec::new();
+    let mut has_frame = false;
+    let mut has_reference_image = false;
     for input in &request.inputs {
         match input.role.as_str() {
-            "first_frame" | "last_frame" | "reference_image" => image_urls.push(input.value.clone()),
+            "first_frame" | "last_frame" => {
+                has_frame = true;
+                image_urls.push(input.value.clone());
+            }
+            "reference_image" => {
+                has_reference_image = true;
+                image_urls.push(input.value.clone());
+            }
             "reference_video" => video_urls.push(input.value.clone()),
             "reference_audio" => audio_urls.push(input.value.clone()),
             _ => continue,
@@ -90,20 +128,43 @@ pub async fn execute(
     }
 
     // 图生视频只认首帧 / 首尾帧：参考图混进来接口会拒。
-    if mode == Mode::Image && (!video_urls.is_empty() || !audio_urls.is_empty()) {
-        return Err(AppError::new(
-            "CAP_UNSUPPORTED_INPUT",
-            "图生视频模型只接受首帧或首尾帧图片",
-            false,
-        ));
+    if mode == Mode::Image {
+        if has_reference_image || !video_urls.is_empty() || !audio_urls.is_empty() {
+            return Err(AppError::new(
+                "CAP_UNSUPPORTED_INPUT",
+                "图生视频模型只接受首帧或首尾帧图片，不支持参考图 / 视频 / 音频",
+                false,
+            ));
+        }
+        // 图生视频最多两张图（首帧 + 尾帧）。
+        if image_urls.len() > 2 {
+            return Err(AppError::new(
+                "CAP_UNSUPPORTED_INPUT",
+                "图生视频最多接受 2 张图片（首帧与尾帧）",
+                false,
+            ));
+        }
     }
-    // 图生视频最多两张图（首帧 + 尾帧）。
-    if mode == Mode::Image && image_urls.len() > 2 {
-        return Err(AppError::new(
-            "CAP_UNSUPPORTED_INPUT",
-            "图生视频最多接受 2 张图片（首帧与尾帧）",
-            false,
-        ));
+
+    // 全能参考只接受参考素材，数量上限按参考模式语义（10 图 / 5 视频 / 5 音频）。
+    if mode == Mode::Reference {
+        if has_frame {
+            return Err(AppError::new(
+                "CAP_UNSUPPORTED_INPUT",
+                "全能参考模型只接受参考图 / 参考视频 / 参考音频，不支持首帧或尾帧",
+                false,
+            ));
+        }
+        if image_urls.len() > MAX_REFERENCE_IMAGES
+            || video_urls.len() > MAX_REFERENCE_VIDEOS
+            || audio_urls.len() > MAX_REFERENCE_AUDIOS
+        {
+            return Err(AppError::new(
+                "CAP_UNSUPPORTED_INPUT",
+                "全能参考素材超过上限（10 图 / 5 视频 / 5 音频）",
+                false,
+            ));
+        }
     }
 
     let ratio = request
@@ -468,19 +529,114 @@ mod tests {
         .expect("参考素材要能发出去");
     }
 
-    /// 图生视频最多两张图：多传会被接口拒。
+    fn media_input(role: &str, value: &str) -> PreparedInput {
+        PreparedInput {
+            role: role.to_string(),
+            kind: if role.contains("video") {
+                "video"
+            } else if role.contains("audio") {
+                "audio"
+            } else {
+                "image"
+            }
+            .to_string(),
+            mime: "image/png".to_string(),
+            value: value.to_string(),
+        }
+    }
+
+    /// 模式推断：目录声明的 id 后缀优先；未知 id 才按输入构成兜底。
+    #[test]
+    fn mode_of_infers_from_model_id_and_inputs() {
+        assert_eq!(mode_of("magi-2", &[]), Mode::Text);
+        assert_eq!(
+            mode_of("magi-2", &[media_input("first_frame", "https://cdn.example.com/a.png")]),
+            Mode::Image
+        );
+        assert_eq!(
+            mode_of(
+                "magi-2",
+                &[media_input("reference_video", "https://cdn.example.com/a.mp4")]
+            ),
+            Mode::Reference
+        );
+        assert_eq!(
+            mode_of(
+                "magi-2-reference-to-video",
+                &[media_input("reference_image", "https://cdn.example.com/a.png")]
+            ),
+            Mode::Reference
+        );
+        // 目录里明确声明的 id：不能因为带了图就把文生模型当图生放行，反之亦然。
+        assert_eq!(
+            mode_of(
+                "magi-2-text-to-video",
+                &[media_input("first_frame", "https://cdn.example.com/a.png")]
+            ),
+            Mode::Text
+        );
+        assert_eq!(
+            mode_of(
+                "magi-2-image-to-video",
+                &[media_input("reference_video", "https://cdn.example.com/a.mp4")]
+            ),
+            Mode::Image
+        );
+    }
+
+    /// 未知模型 id（直接叫 magi-2）带首帧时按素材兜底走图生，不再误判为文生拒绝。
+    #[tokio::test]
+    async fn unknown_model_id_with_first_frame_is_submitted_as_image_mode() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/videos/generations"))
+            .and(body_partial_json(json!({
+                "image_urls": ["https://cdn.example.com/first.png"]
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "task-1" })))
+            .mount(&server)
+            .await;
+        let mut req = request("magi-2");
+        req.inputs = vec![media_input("first_frame", "https://cdn.example.com/first.png")];
+        let result = execute(
+            &reqwest::Client::new(),
+            &runtime(&server.uri(), model("magi-2")),
+            &req,
+        )
+        .await
+        .expect("未知 id + 首帧应能提交");
+        assert_eq!(result.task_id.as_deref(), Some("task-1"));
+    }
+
+    /// 图生视频只认首帧 / 首尾帧，混入参考图会被拒。
+    #[tokio::test]
+    async fn image_model_rejects_reference_image() {
+        let server = MockServer::start().await;
+        let mut req = request("magi-2-image-to-video");
+        req.inputs = vec![media_input(
+            "reference_image",
+            "https://cdn.example.com/ref.png",
+        )];
+        let error = execute(
+            &reqwest::Client::new(),
+            &runtime(&server.uri(), model("magi-2-image-to-video")),
+            &req,
+        )
+        .await
+        .expect_err("图生视频不该接受参考图");
+        assert_eq!(error.code, "CAP_UNSUPPORTED_INPUT");
+    }
+
+    /// 图生视频最多两张图：首帧 + 尾帧之外的第三张要报错。
     #[tokio::test]
     async fn image_model_rejects_more_than_two_images() {
         let server = MockServer::start().await;
         let mut req = request("magi-2-image-to-video");
-        req.inputs = (0..3)
-            .map(|index| PreparedInput {
-                role: "reference_image".to_string(),
-                kind: "image".to_string(),
-                mime: "image/png".to_string(),
-                value: format!("https://cdn.example.com/{index}.png"),
-            })
-            .collect();
+        req.inputs = vec![
+            media_input("first_frame", "https://cdn.example.com/0.png"),
+            media_input("last_frame", "https://cdn.example.com/1.png"),
+            media_input("first_frame", "https://cdn.example.com/2.png"),
+        ];
         let error = execute(
             &reqwest::Client::new(),
             &runtime(&server.uri(), model("magi-2-image-to-video")),
@@ -489,6 +645,33 @@ mod tests {
         .await
         .expect_err("三张图要报错");
         assert_eq!(error.code, "CAP_UNSUPPORTED_INPUT");
+    }
+
+    /// 全能参考的图片上限是 10 张，不受图生视频 2 张限制。
+    #[tokio::test]
+    async fn reference_model_accepts_more_than_two_reference_images() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/videos/generations"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "task-1" })))
+            .mount(&server)
+            .await;
+        let mut req = request("magi-2-reference-to-video");
+        req.inputs = (0..3)
+            .map(|index| {
+                media_input(
+                    "reference_image",
+                    &format!("https://cdn.example.com/{index}.png"),
+                )
+            })
+            .collect();
+        execute(
+            &reqwest::Client::new(),
+            &runtime(&server.uri(), model("magi-2-reference-to-video")),
+            &req,
+        )
+        .await
+        .expect("参考模式三张参考图应通过");
     }
 
     /// 没有素材时不发空数组：接口对多余字段会直接 400。

@@ -18,16 +18,18 @@ import { useStudioStore } from '../stores/studioStore';
 import { useRunController } from '../run/controller';
 import { useStaleNodeIds } from '../run/useStaleNodeIds';
 import { statusOf } from '../nodes/summary';
+import { mergeNegative } from './negative';
 import { CandidateList } from './CandidateList';
 import { InspectorSection } from './InspectorSection';
 import { ModelSection } from './ModelSection';
 import { nodeCategoryLabel } from '../domain/production/labels';
 import { PromptSection } from './PromptSection';
+import { TemplateSection } from './TemplateSection';
+import { appendTemplate, promptFieldKey } from './templates';
 import { FieldEditor, type FieldChangeOptions } from './FieldEditor';
 import { MaskEditor } from './MaskEditor';
 import { NodeStylePicker } from '../ui/NodeStylePicker';
 import { styleSlotsOf } from '../domain/prompts/compose';
-import { findStylePack } from '../domain/prompts/stylePresets';
 import type { StyleSlot } from '../domain/prompts/stylePresets';
 import { ReferencePicker } from './ReferencePicker';
 import { RunHistory } from './RunHistory';
@@ -39,6 +41,11 @@ import {
 } from './model';
 import { candidateKind } from '../domain/nodes/candidate';
 import { type VideoMode } from '../domain/nodes/definitions';
+
+/** 视角缩略图缓存键：带上项目 id，切项目后允许重新请求；空串也算已请求过。 */
+function viewThumbKey(projectId: string | undefined, assetId: string): string {
+  return `${projectId ?? ''}:${assetId}`;
+}
 
 export function Inspector() {
   const board = useBoardStore((state) => state.board);
@@ -143,16 +150,18 @@ export function Inspector() {
 
   useEffect(() => {
     let alive = true;
-    const missing = views.filter((view) => !viewThumbs[view.assetId]);
+    // 空串也是合法的「已请求」结果：用 hasOwn 判断，避免 assetThumbUrl 返回空串时无限重试。
+    const missing = views.filter((view) => !Object.hasOwn(viewThumbs, viewThumbKey(project?.id, view.assetId)));
     if (!missing.length) return;
     void Promise.all(missing.map(async (view) => {
+      const key = viewThumbKey(project?.id, view.assetId);
       const url = await assetThumbUrl(project?.id ?? '', view.assetId);
-      return [view.assetId, url] as const;
+      return [key, url] as const;
     })).then((entries) => {
       if (alive) setViewThumbs((items) => ({ ...items, ...Object.fromEntries(entries) }));
     }).catch(() => undefined);
     return () => { alive = false; };
-  }, [views, viewThumbs]);
+  }, [views, viewThumbs, project?.id]);
 
   // 注意：所有 hooks 必须在下面的早退之前调用，否则切换选中时 hooks 数量变化会让 React 崩溃（白屏）。
   if (!node || !def) {
@@ -180,7 +189,7 @@ export function Inspector() {
    */
   const styleCapable = Boolean(capability && (capability.startsWith('image.') || capability.startsWith('video.')));
   const styleSlots = styleSlotsOf(activeNode);
-  const projectPackLabel = findStylePack(project?.styleGuide?.presetId ?? '')?.label;
+  const projectPackId = project?.styleGuide?.presetId;
   const promptLimit = selectedChoice && capability
     ? catalogCapability(selectedChoice.modelId, capability)?.maxPromptChars
     : undefined;
@@ -258,12 +267,42 @@ export function Inspector() {
     });
   }
 
+  /**
+   * 套用一个负向预设。
+   *
+   * 追加而不是覆盖：用户自己写的负向（比如「不要出现红色的车」）不能被点一下就抹掉。
+   * 已经写过的就接在后面，重复的项不重复加。
+   */
   function applyNegativePreset(text: string) {
     useBoardStore.getState().apply({
       type: 'setNodeData',
       nodeId: activeNode.id,
-      patch: { negative: text },
+      patch: { negative: mergeNegative(String(activeNode.data.negative ?? ''), text) },
     });
+  }
+
+  /** 这个节点的正文写在哪个字段（prompt 或 text）。 */
+  const promptField = promptFieldKey(activeNode);
+  const promptText = String(activeNode.data[promptField] ?? '');
+
+  /**
+   * 把一段模板追加进正文。
+   *
+   * 追加不覆盖：用户已经写好的内容不能被点一下抹掉。
+   * 锁定时拼装只看锁定文本，插进去也进不了提示词，说一声免得以为坏了。
+   */
+  function applyTemplate(body: string) {
+    useBoardStore.getState().apply({
+      type: 'setNodeData',
+      nodeId: activeNode.id,
+      patch: { [promptField]: appendTemplate(promptText, body) },
+    });
+    useBoardStore.getState().notify(
+      activeNode.data.promptLocked
+        ? '已插入模板；提示词已锁定，解锁后才会进入提示词'
+        : '已插入模板',
+      'success',
+    );
   }
 
   async function runSplit() {
@@ -360,7 +399,7 @@ export function Inspector() {
         <InspectorSection title="风格预设" defaultOpen>
           <NodeStylePicker
             slots={styleSlots}
-            projectPackLabel={projectPackLabel}
+            projectPackId={projectPackId}
             onChange={setStyleSlot}
             onNegative={applyNegativePreset}
           />
@@ -369,6 +408,10 @@ export function Inspector() {
 
       {preview && (
         <PromptSection node={node} preview={preview} limit={promptLimit} onToggleLock={togglePromptLock} />
+      )}
+
+      {promptable && (
+        <TemplateSection text={promptText} onApply={applyTemplate} />
       )}
 
       {/*
@@ -445,18 +488,21 @@ export function Inspector() {
             </div>
             {views.length ? (
               <div className="sheet-views">
-                {views.map((view) => (
-                  <button
-                    key={view.assetId}
-                    type="button"
-                    className={referenceIds.includes(view.assetId) ? 'active' : ''}
-                    title={`${view.label}（点击${referenceIds.includes(view.assetId) ? '取消' : '设为'}参考图）`}
-                    onClick={() => toggleReference(view.assetId)}
-                  >
-                    {viewThumbs[view.assetId] && <img src={viewThumbs[view.assetId]} alt={view.label} />}
-                    <span>{view.label}</span>
-                  </button>
-                ))}
+                {views.map((view) => {
+                  const thumbnail = viewThumbs[viewThumbKey(project?.id, view.assetId)];
+                  return (
+                    <button
+                      key={view.assetId}
+                      type="button"
+                      className={referenceIds.includes(view.assetId) ? 'active' : ''}
+                      title={`${view.label}（点击${referenceIds.includes(view.assetId) ? '取消' : '设为'}参考图）`}
+                      onClick={() => toggleReference(view.assetId)}
+                    >
+                      {thumbnail && <img src={thumbnail} alt={view.label} />}
+                      <span>{view.label}</span>
+                    </button>
+                  );
+                })}
               </div>
             ) : (
               <p className="inspector-note">运行后可拆成单张视角，勾选后作为本节点的参考图。</p>

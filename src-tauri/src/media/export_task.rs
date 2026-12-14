@@ -84,7 +84,11 @@ pub(crate) fn publish_pair(
     srt_target: &Path,
 ) -> Result<(), PublishError> {
     publish_once(mp4, mp4_target)?;
-    publish_once(srt, srt_target)?;
+    if let Err(error) = publish_once(srt, srt_target) {
+        // publish_once 不覆盖已有目标，能成功就说明 mp4 是本次新建的，失败时删掉避免留下孤立成品。
+        let _ = std::fs::remove_file(mp4_target);
+        return Err(error);
+    }
     Ok(())
 }
 
@@ -285,6 +289,25 @@ mod tests {
         std::fs::write(&b, b"b").unwrap();
         publish_pair(&a, &b, &at, &bt).unwrap();
         assert!(at.exists() && bt.exists());
+    }
+
+    #[test]
+    fn rolls_back_published_mp4_when_srt_publish_fails() {
+        let d = tempfile::tempdir().unwrap();
+        let a = d.path().join("a");
+        let b = d.path().join("b");
+        let at = d.path().join("a.mp4");
+        let bt = d.path().join("b.srt");
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        std::fs::write(&bt, b"existing").unwrap();
+        assert_eq!(
+            publish_pair(&a, &b, &at, &bt).unwrap_err(),
+            PublishError::TargetConflict
+        );
+        assert!(!at.exists(), "srt 失败后应删除本次已发布的 mp4");
+        assert_eq!(std::fs::read(&bt).unwrap(), b"existing");
+        assert!(b.exists(), "srt 未发布，暂存文件应保留");
     }
 
     #[test]

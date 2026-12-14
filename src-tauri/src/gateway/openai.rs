@@ -247,15 +247,54 @@ pub async fn speech(
     })
 }
 
+/// URL 形式的结果按路径扩展名推断图片 MIME，避免固定标成 png 把 jpg/webp 存错扩展名。
+fn image_mime_from_url(url: &str) -> &'static str {
+    let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+    if path.ends_with(".jpg") || path.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if path.ends_with(".webp") {
+        "image/webp"
+    } else if path.ends_with(".gif") {
+        "image/gif"
+    } else {
+        "image/png"
+    }
+}
+
+/// 按字节魔数识别常见图片格式；解不开或认不出来时沿用 gpt-image 的默认 PNG。
+fn image_mime_from_b64(b64: &str) -> &'static str {
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) else {
+        return "image/png";
+    };
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        "image/png"
+    }
+}
+
 fn image_outputs(value: &Value) -> Result<Vec<AssetPayload>, AppError> {
     let data = value.get("data").and_then(Value::as_array)
         .ok_or_else(|| AppError::new("PROVIDER_BAD_RESPONSE", "图片响应缺少 data 数组", false).with_raw(value.to_string()))?;
     let outputs: Vec<AssetPayload> = data.iter().filter_map(|item| {
         if let Some(b64) = item.get("b64_json").and_then(Value::as_str) {
-            Some(AssetPayload { kind: "image".to_string(), mime: "image/png".to_string(), url: None, data: Some(b64.to_string()) })
+            Some(AssetPayload {
+                kind: "image".to_string(),
+                mime: image_mime_from_b64(b64).to_string(),
+                url: None,
+                data: Some(b64.to_string()),
+            })
         } else {
+            // URL 输出不额外下发请求探测格式，按扩展名推断，认不出来时退回 png。
             item.get("url").and_then(Value::as_str).map(|url| AssetPayload {
-                kind: "image".to_string(), mime: "image/png".to_string(), url: Some(url.to_string()), data: None,
+                kind: "image".to_string(),
+                mime: image_mime_from_url(url).to_string(),
+                url: Some(url.to_string()),
+                data: None,
             })
         }
     }).collect();
@@ -354,6 +393,15 @@ mod tests {
         assert_eq!(result.outputs.len(), 2);
         assert_eq!(result.outputs[0].data.as_deref(), Some("aGVsbG8="));
         assert_eq!(result.outputs[1].url.as_deref(), Some("https://cdn.example.com/a.png"));
+        assert_eq!(result.outputs[1].mime, "image/png");
+    }
+
+    #[test]
+    fn url_image_mime_is_inferred_from_extension() {
+        assert_eq!(image_mime_from_url("https://cdn.example.com/a.jpg?x=1"), "image/jpeg");
+        assert_eq!(image_mime_from_url("https://cdn.example.com/a.WEBP#frag"), "image/webp");
+        assert_eq!(image_mime_from_url("https://cdn.example.com/a.gif"), "image/gif");
+        assert_eq!(image_mime_from_url("https://cdn.example.com/download?id=1"), "image/png");
     }
 
     #[tokio::test]
@@ -445,6 +493,28 @@ mod tests {
             .await
             .expect("image");
         assert_eq!(result.outputs.len(), 1);
+    }
+
+    #[test]
+    fn b64_image_mime_is_detected_from_magic_bytes() {
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let png = encode(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00]);
+        let jpeg = encode(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00]);
+        let webp = encode(b"RIFF\x00\x00\x00\x00WEBP");
+        assert_eq!(image_mime_from_b64(&png), "image/png");
+        assert_eq!(image_mime_from_b64(&jpeg), "image/jpeg");
+        assert_eq!(image_mime_from_b64(&webp), "image/webp");
+        assert_eq!(image_mime_from_b64("aGVsbG8="), "image/png");
+
+        let outputs = image_outputs(&json!({
+            "data": [
+                { "b64_json": jpeg },
+                { "url": "https://cdn.example.com/a.png" }
+            ]
+        }))
+        .expect("outputs");
+        assert_eq!(outputs[0].mime, "image/jpeg");
+        assert_eq!(outputs[1].mime, "image/png");
     }
 
     #[tokio::test]

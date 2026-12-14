@@ -65,12 +65,37 @@ pub struct TransportRef {
     pub expires_at: Option<String>,
 }
 
+fn allows_data_url(allowed: &[String]) -> bool {
+    allowed.iter().any(|item| item == "dataUrl")
+}
+
+fn allows_public_url(allowed: &[String]) -> bool {
+    allowed.iter().any(|item| item == "publicUrl" || item == "upload")
+}
+
+fn can_prepare_input(allowed: &[String], host: &AssetHostConfig) -> bool {
+    allows_data_url(allowed) || (allows_public_url(allowed) && host.s3_ready())
+}
+
+fn public_url_required() -> AppError {
+    AppError::new(
+        "CAP_PUBLIC_URL_REQUIRED",
+        "该模型要求公网可访问的输入地址，请在设置中配置 S3 兼容资产桶",
+        false,
+    )
+}
+
 pub async fn prepare_input(
     root: &Path,
     asset: &assets::AssetRef,
     allowed: &[String],
     host: &AssetHostConfig,
 ) -> Result<TransportRef, AppError> {
+    // 先判断传输能力：既不能走 dataUrl 又没有可用的 S3 时直接报错，
+    // 不把整份资产读进内存（大视频可能几百 MB）。
+    if !can_prepare_input(allowed, host) {
+        return Err(public_url_required());
+    }
     let path = assets::absolute_path(root, &asset.path)
         .map_err(|_| AppError::new("STORAGE_PATH_INVALID", "资产路径无效", false))?;
     let bytes = std::fs::read(&path).map_err(|error| {
@@ -87,8 +112,8 @@ pub async fn prepare_bytes(
     allowed: &[String],
     host: &AssetHostConfig,
 ) -> Result<TransportRef, AppError> {
-    let allows_data = allowed.iter().any(|item| item == "dataUrl");
-    let allows_public = allowed.iter().any(|item| item == "publicUrl" || item == "upload");
+    let allows_data = allows_data_url(allowed);
+    let allows_public = allows_public_url(allowed);
     if allows_data && (host.strategy != "s3" || !host.s3_ready()) {
         return Ok(data_url(mime, bytes));
     }
@@ -98,11 +123,7 @@ pub async fn prepare_bytes(
     if allows_data {
         return Ok(data_url(mime, bytes));
     }
-    Err(AppError::new(
-        "CAP_PUBLIC_URL_REQUIRED",
-        "该模型要求公网可访问的输入地址，请在设置中配置 S3 兼容资产桶",
-        false,
-    ))
+    Err(public_url_required())
 }
 
 fn data_url(mime: &str, bytes: &[u8]) -> TransportRef {
@@ -117,6 +138,56 @@ fn data_url(mime: &str, bytes: &[u8]) -> TransportRef {
 /// mime 前缀即资产类别，未知 mime（如 application/octet-stream）落到 "bin"。
 fn kind_for_mime(mime: &str) -> &str {
     mime.split('/').next().unwrap_or("bin")
+}
+
+const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+
+/// AWS SigV4 的 URI 编码：unreserved 字符保留，其余字节编码为 `%XX`（大写）。
+fn uri_encode_segment(segment: &str) -> String {
+    let mut encoded = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push('%');
+            encoded.push(HEX_UPPER[(byte >> 4) as usize] as char);
+            encoded.push(HEX_UPPER[(byte & 0x0f) as usize] as char);
+        }
+    }
+    encoded
+}
+
+/// 按路径段编码，保留 `/` 作为分隔符。
+fn uri_encode_path(path: &str) -> String {
+    path.split('/')
+        .map(uri_encode_segment)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// S3 对象的 canonical URI：endpoint 路径前缀 + bucket + key。
+///
+/// `endpoint_path` 来自 Url::parse，已经过 URL 规范化编码，直接保留；bucket 与 key
+/// 逐段编码，确保 key 含空格 / 中文时签名串与实际请求路径一致。
+fn s3_object_path(endpoint_path: &str, bucket: &str, key: &str) -> String {
+    let prefix = endpoint_path.trim_end_matches('/');
+    let bucket = uri_encode_segment(bucket);
+    let key = uri_encode_path(key);
+    if prefix.is_empty() {
+        format!("/{bucket}/{key}")
+    } else {
+        format!("{prefix}/{bucket}/{key}")
+    }
+}
+
+/// 用 endpoint 的 scheme / host / port 拼上已编码的 canonical URI，
+/// 保证 endpoint 带路径前缀时最终 URL 不会漏掉或重复该前缀。
+fn s3_upload_url(endpoint: &reqwest::Url, canonical_uri: &str) -> String {
+    let mut base = endpoint.clone();
+    base.set_path("");
+    base.set_query(None);
+    base.set_fragment(None);
+    format!("{}{}", base.as_str().trim_end_matches('/'), canonical_uri)
 }
 
 async fn s3_put(
@@ -136,7 +207,7 @@ async fn s3_put(
     } else {
         format!("{prefix}/{id}.{extension}")
     };
-    let canonical_uri = format!("/{bucket}/{key}");
+    let canonical_uri = s3_object_path(endpoint.path(), bucket, &key);
     let host_name = match endpoint.port() {
         Some(port) => format!("{}:{port}", endpoint.host_str().unwrap_or_default()),
         None => endpoint.host_str().unwrap_or_default().to_string(),
@@ -173,7 +244,7 @@ async fn s3_put(
         signed_headers,
         signature
     );
-    let url = format!("{}{}", endpoint.as_str().trim_end_matches('/'), canonical_uri);
+    let url = s3_upload_url(&endpoint, &canonical_uri);
     let client = crate::http_client()
         .map_err(|error| AppError::new("STORAGE_UPLOAD_FAILED", error, true))?;
     let response = client
@@ -201,7 +272,7 @@ async fn s3_put(
     let public = format!(
         "{}/{}",
         host.public_base_url.as_deref().unwrap_or_default().trim_end_matches('/'),
-        key
+        uri_encode_path(&key)
     );
     Ok(TransportRef {
         kind: "url".to_string(),
@@ -287,5 +358,45 @@ mod tests {
         assert_eq!(config.schema_version, 1);
         assert_eq!(config.strategy, "s3");
         assert_eq!(config.endpoint.as_deref(), Some("https://s3.example.com"));
+    }
+
+    #[tokio::test]
+    async fn prepare_input_rejects_missing_s3_before_reading_asset() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let asset = crate::assets::AssetRef {
+            id: "missing".into(),
+            kind: "image".into(),
+            path: "assets/missing.png".into(),
+            thumb_path: None,
+            proxy_path: None,
+            mime: "image/png".into(),
+            width: None,
+            height: None,
+            duration: None,
+            bytes: 1,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            provenance: serde_json::json!({}),
+        };
+        let error = prepare_input(
+            dir.path(),
+            &asset,
+            &["publicUrl".to_string()],
+            &AssetHostConfig::default(),
+        )
+        .await
+        .expect_err("没有 S3 配置应直接报能力错误");
+        assert_eq!(error.code, "CAP_PUBLIC_URL_REQUIRED");
+    }
+
+    #[test]
+    fn s3_canonical_uri_encodes_space_and_chinese_and_keeps_endpoint_prefix() {
+        let endpoint = reqwest::Url::parse("https://s3.example.com/minio/").expect("url");
+        let uri = s3_object_path(endpoint.path(), "my-bucket", "assets/雨 夜.png");
+        assert_eq!(uri, "/minio/my-bucket/assets/%E9%9B%A8%20%E5%A4%9C.png");
+        assert_eq!(
+            s3_upload_url(&endpoint, &uri),
+            "https://s3.example.com/minio/my-bucket/assets/%E9%9B%A8%20%E5%A4%9C.png"
+        );
+        assert_eq!(s3_object_path("/", "bucket", "a/b.png"), "/bucket/a/b.png");
     }
 }

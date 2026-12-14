@@ -84,6 +84,7 @@ export function AssetLibrary({ projectId, onClose }: AssetLibraryProps) {
   const removeLocal = useAssetStore((state) => state.remove);
   const board = useBoardStore((state) => state.board);
   const focusAssetId = useAssetLibraryStore((state) => state.focusAssetId);
+  const clearFocus = useAssetLibraryStore((state) => state.clearFocus);
   const [kind, setKind] = useState('');
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(PAGE_SIZE);
@@ -162,14 +163,16 @@ export function AssetLibrary({ projectId, onClose }: AssetLibraryProps) {
 
   useEffect(() => {
     let alive = true;
+    // 键带上项目 id：切项目后会按新项目重新请求；空串也算「已请求」，不会无限重试。
     const missing = visible
-      .filter((item) => item.kind === 'image' && !thumbnails[item.id])
+      .filter((item) => item.kind === 'image' && !Object.hasOwn(thumbnails, `${projectId ?? ''}:${item.id}`))
       .slice(0, 24);
     if (!missing.length) return;
     void Promise.all(missing.map(async (item) => {
-      if (!projectId) return [item.id, ''] as const;
+      const key = `${projectId ?? ''}:${item.id}`;
+      if (!projectId) return [key, ''] as const;
       const url = await assetThumbUrl(projectId, item.id);
-      return [item.id, url] as const;
+      return [key, url] as const;
     })).then((entries) => {
       if (alive) setThumbnails((items) => ({ ...items, ...Object.fromEntries(entries) }));
     }).catch(() => undefined);
@@ -205,7 +208,9 @@ export function AssetLibrary({ projectId, onClose }: AssetLibraryProps) {
     setQuery('');
     // 目标可能还在「显示更多」之外：把上限提到它前面，否则选中了却看不见。
     setLimit((value) => Math.max(value, index + 1));
-  }, [focusAssetId, assets]);
+    // 定位是一次性的：应用后清掉，之后资产列表刷新不再重置选中与筛选。
+    clearFocus();
+  }, [focusAssetId, assets, clearFocus]);
 
   function addSelectedToCanvas() {
     if (!selected || !selectedKind) return;
@@ -285,6 +290,7 @@ export function AssetLibrary({ projectId, onClose }: AssetLibraryProps) {
   }, [assets]);
 
   function renderCard(item: AssetRef) {
+    const thumbnail = thumbnails[`${projectId ?? ''}:${item.id}`];
     return (
       <button
         key={item.id}
@@ -293,8 +299,8 @@ export function AssetLibrary({ projectId, onClose }: AssetLibraryProps) {
         title={item.provenance.displayName ?? item.id}
         onClick={() => setSelectedId(item.id === selectedId ? undefined : item.id)}
       >
-        {item.kind === 'image' && thumbnails[item.id]
-          ? <img src={thumbnails[item.id]} alt="" />
+        {item.kind === 'image' && thumbnail
+          ? <img src={thumbnail} alt="" />
           : (
             <span className="asset-icon">
               {item.kind === 'video' ? <Film size={14} />

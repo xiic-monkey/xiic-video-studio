@@ -48,12 +48,14 @@ export function AssetPickerDialog({ open, projectId, kind, title, onClose, onPic
   useEffect(() => {
     if (!open) return;
     let alive = true;
-    const missing = images.filter((item) => !thumbnails[item.id]).slice(0, 24);
+    // 键带上项目 id：切项目后重新请求；空串也用 hasOwn 记为已请求，避免 effect 自循环。
+    const missing = images.filter((item) => !Object.hasOwn(thumbnails, `${projectId ?? ''}:${item.id}`)).slice(0, 24);
     if (!missing.length) return;
     void Promise.all(missing.map(async (item) => {
-      if (!projectId) return [item.id, ''] as const;
+      const key = `${projectId ?? ''}:${item.id}`;
+      if (!projectId) return [key, ''] as const;
       const url = await assetThumbUrl(projectId, item.id);
-      return [item.id, url] as const;
+      return [key, url] as const;
     })).then((entries) => {
       if (alive) setThumbnails((items) => ({ ...items, ...Object.fromEntries(entries) }));
     }).catch(() => undefined);
@@ -77,19 +79,22 @@ export function AssetPickerDialog({ open, projectId, kind, title, onClose, onPic
         />
       </label>
       <div className="asset-grid">
-        {images.slice(0, 60).map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className="asset-card"
-            title={item.provenance.displayName ?? item.id}
-            onClick={() => { onPick(item); onClose(); }}
-          >
-            {thumbnails[item.id]
-              ? <img src={thumbnails[item.id]} alt="" />
-              : <span className="asset-icon"><ImageIcon size={14} /></span>}
-          </button>
-        ))}
+        {images.slice(0, 60).map((item) => {
+          const thumbnail = thumbnails[`${projectId ?? ''}:${item.id}`];
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className="asset-card"
+              title={item.provenance.displayName ?? item.id}
+              onClick={() => { onPick(item); onClose(); }}
+            >
+              {thumbnail
+                ? <img src={thumbnail} alt="" />
+                : <span className="asset-icon"><ImageIcon size={14} /></span>}
+            </button>
+          );
+        })}
         {!images.length && (
           <p className="inspector-note">
             项目里还没有{label}。可以在素材节点里「导入本地{label}」，或先生成一个。

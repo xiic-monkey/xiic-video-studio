@@ -351,12 +351,16 @@ export function prepareRun(doc: BoardDoc, nodeId: string, deps: PrepareDeps, opt
     capability,
   });
 
-  const snapshot = compileParts(parts, {
-    variables,
-    styleGuide,
-    negative: composedNegative(node, styleGuide, inheritedNegative),
-    lockedText: node.data.promptLocked ? String(node.data.promptOverride ?? '') : undefined,
-  });
+  const snapshot = compileParts(
+    parts,
+    {
+      variables,
+      styleGuide,
+      negative: composedNegative(node, styleGuide, inheritedNegative),
+      lockedText: node.data.promptLocked ? String(node.data.promptOverride ?? '') : undefined,
+    },
+    node,
+  );
   // 节点规范的版本号：规范文本变了，号就变了。
   // 它不进缓存键——规范升级不该让整块画布判过期、逼用户重新生成花钱；
   // 它只用来在命中旧结果时提醒用户「规范已更新，要不要重新生成」。

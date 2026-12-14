@@ -233,6 +233,10 @@ pub fn select_candidate(
 
 pub fn mark_cancelled(state: &AppState, run_id: &str) -> Result<RunRecord, String> {
     let mut run = load_run(state, run_id)?;
+    // 终态不可覆盖：已成功 / 失败 / 取消的运行原样返回，不重写 finished_at。
+    if matches!(run.status.as_str(), "succeeded" | "failed" | "cancelled") {
+        return Ok(run);
+    }
     run.status = "cancelled".to_string();
     run.finished_at = Some(chrono::Utc::now().to_rfc3339());
     save_run(state, &run)?;
@@ -1267,6 +1271,29 @@ mod tests {
         let loaded = load_run(&state, &run.id).expect("load");
         assert_eq!(loaded.cache_key, "cache-1");
         assert_eq!(list_runs(&state, "board_1").expect("list").len(), 1);
+    }
+
+    /// 取消只对非终态生效：已成功 / 失败 / 取消的运行不能被覆盖，也不能重写 finished_at。
+    #[test]
+    fn mark_cancelled_never_overwrites_terminal_status() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = crate::AppState {
+            db_path: std::sync::Mutex::new(dir.path().join("db.sqlite3")),
+            data_dir: dir.path().to_path_buf(),
+        };
+        for (index, status) in ["succeeded", "failed", "cancelled"].into_iter().enumerate() {
+            let mut run = create_run(&state, &request(&format!("cache-terminal-{index}"))).unwrap();
+            run.status = status.to_string();
+            run.finished_at = Some("2026-01-01T00:00:00Z".to_string());
+            save_run(&state, &run).unwrap();
+            let result = mark_cancelled(&state, &run.id).unwrap();
+            assert_eq!(result.status, status);
+            assert_eq!(result.finished_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+        }
+        let active = create_run(&state, &request("cache-active")).unwrap();
+        let cancelled = mark_cancelled(&state, &active.id).unwrap();
+        assert_eq!(cancelled.status, "cancelled");
+        assert!(cancelled.finished_at.is_some());
     }
 
     #[test]

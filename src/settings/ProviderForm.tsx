@@ -246,10 +246,12 @@ export function ProviderForm({ profile }: { profile: ProviderProfile }) {
       const nextKeys = keys.map((key) => (filled.some((item) => item.id === key.id)
         ? { ...key, keyRef: `provider/${profile.id}/key/${key.id}`, hasSecret: true }
         : key));
-      await saveProfile({ ...currentProfile(), keys: nextKeys });
+      // 先落密钥、成功后再写配置：任一密钥保存失败都不写 hasSecret/不切 keyRef，
+      // 否则会出现 UI 显示已连接但后端没有密钥。
       for (const key of filled) {
         await saveKeyById(profile.id, key.id, keyInputs[key.id].trim());
       }
+      await saveProfile({ ...currentProfile(), keys: nextKeys });
       setKeys(nextKeys);
       setKeyInputs({});
       setStatus({ ok: true, message: '已保存' });

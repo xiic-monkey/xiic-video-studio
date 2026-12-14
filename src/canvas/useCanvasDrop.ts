@@ -78,8 +78,19 @@ export function useCanvasDrop({
       const nodeType = sourceNodeType(kind);
       const sourceDef = getNodeDefinition(nodeType);
       const sourcePort = sourceDef?.outputs[0];
-      const flow = screenToFlowPosition({ x: clientX, y: clientY });
       const current = useBoardStore.getState();
+
+      // 落在同类素材节点上：直接换掉它绑定的素材，不额外新建孤立节点。
+      if (target && sourceNodeKindFor(target.type) === kind) {
+        current.apply({
+          type: 'setNodeData',
+          nodeId: target.id,
+          patch: { assetId: asset.assetId, displayName: asset.displayName },
+        });
+        return;
+      }
+
+      const flow = screenToFlowPosition({ x: clientX, y: clientY });
       // 一次拖多个文件时它们落在同一处：错开一点点，还是会互相压住。
       // 每次都按当前画布重新找空位，后一个自然排到前一个旁边。
       const spot = current.board
@@ -95,16 +106,6 @@ export function useCanvasDrop({
         kind,
       });
       current.apply({ type: 'addNode', node });
-
-      // 落在同类素材节点上：直接换掉它绑定的素材。
-      if (target && sourceNodeKindFor(target.type) === kind) {
-        current.apply({
-          type: 'setNodeData',
-          nodeId: target.id,
-          patch: { assetId: asset.assetId, displayName: asset.displayName },
-        });
-        return;
-      }
       // 落在别的节点上：把新节点接到它同类型的输入端口（参考图 / 参考视频 / 参考音频）。
       if (target && sourcePort) {
         const board = useBoardStore.getState().board;

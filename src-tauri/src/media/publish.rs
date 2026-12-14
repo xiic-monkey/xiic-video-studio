@@ -18,7 +18,7 @@ pub(crate) fn publish_once(staged: &Path, target: &Path) -> Result<PathBuf, Publ
 
 /// 发布到目标：先把内容复制到目标同目录的独占临时文件，再落到目标名。
 /// `link` 是落盘动作，跨文件系统（不支持硬链接的 U 盘、网盘）会失败，
-/// 此时回退到同目录 rename。
+/// 此时回退到独占创建目标文件（create_new）并复制内容，避免 rename 覆盖竞态。
 fn publish_with_link(
     staged: &Path,
     target: &Path,
@@ -41,20 +41,36 @@ fn publish_with_link(
         destination.sync_all().map_err(|e| PublishError::Failed(e.to_string()))?;
         drop(destination);
         match link(&temporary, target) {
-            Ok(()) => {
-                let _ = fs::remove_file(&temporary);
-            }
+            Ok(()) => {}
             Err(error) if is_cross_device_or_unsupported(&error) => {
-                if target.exists() {
-                    return Err(PublishError::TargetConflict);
+                // 不能用 rename：它会覆盖预检后新出现的同名文件。用 create_new 原子占名再复制内容。
+                let mut destination = match OpenOptions::new().write(true).create_new(true).open(target) {
+                    Ok(file) => file,
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        return Err(PublishError::TargetConflict);
+                    }
+                    Err(error) => return Err(PublishError::Failed(error.to_string())),
+                };
+                let copied = (|| -> std::io::Result<()> {
+                    let mut source = fs::File::open(&temporary)?;
+                    std::io::copy(&mut source, &mut destination)?;
+                    destination.flush()?;
+                    destination.sync_all()?;
+                    Ok(())
+                })();
+                drop(destination);
+                if let Err(error) = copied {
+                    let _ = fs::remove_file(target);
+                    return Err(PublishError::Failed(error.to_string()));
                 }
-                fs::rename(&temporary, target).map_err(|e| PublishError::Failed(e.to_string()))?;
             }
             Err(error) => {
                 return Err(if target.exists() { PublishError::TargetConflict } else { PublishError::Failed(error.to_string()) });
             }
         }
-        fs::remove_file(staged).map_err(|e| PublishError::Failed(e.to_string()))?;
+        // 发布已成功：清理临时/暂存文件失败只降级为残留，不能把成功改成失败。
+        let _ = fs::remove_file(&temporary);
+        let _ = fs::remove_file(staged);
         Ok(())
     })();
     if result.is_err() { let _ = fs::remove_file(&temporary); }

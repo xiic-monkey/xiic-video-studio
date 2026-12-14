@@ -868,10 +868,14 @@ fn percent_decode(input: &str) -> String {
     let mut index = 0;
     while index < bytes.len() {
         if bytes[index] == b'%' && index + 2 < bytes.len() {
-            if let Ok(value) = u8::from_str_radix(&input[index + 1..index + 3], 16) {
-                out.push(value);
-                index += 3;
-                continue;
+            // 按字节读取两位十六进制：`%` 后跟多字节 UTF-8 时切片不是合法 UTF-8，
+            // 解析失败就按字面保留，不能直接用字符串下标切片（会切在字符中间 panic）。
+            if let Ok(hex) = std::str::from_utf8(&bytes[index + 1..index + 3]) {
+                if let Ok(value) = u8::from_str_radix(hex, 16) {
+                    out.push(value);
+                    index += 3;
+                    continue;
+                }
             }
         }
         out.push(bytes[index]);
@@ -904,9 +908,70 @@ fn mime_guess(path: &Path) -> String {
     .to_string()
 }
 
+/// 与 `assets::store_bytes` 一致的 CAS 相对路径，用于在写入前判断文件是否已存在。
+fn cas_relative_path(bytes: &[u8], kind: &str, mime: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let id = hex::encode(Sha256::digest(bytes));
+    format!("assets/{}/{}.{}", &id[0..2], id, assets::extension_for(mime, kind))
+}
+
+/// 本次导入已落库的素材，后续落库失败时据此做补偿清理。
+struct ImportedAsset {
+    id: String,
+    path: String,
+    created_file: bool,
+    created_row: bool,
+}
+
+fn remove_created_file(data_dir: &Path, relative: &str, created_file: bool) {
+    if !created_file {
+        return;
+    }
+    if let Ok(absolute) = assets::absolute_path(data_dir, relative) {
+        let _ = std::fs::remove_file(absolute);
+    }
+}
+
+/// 补偿清理本次导入写入的素材关联、资产行与磁盘文件。
+///
+/// 资产按内容寻址，可能原本就属于其它项目：只删本次新建的资产行，
+/// 且只有资产行确实被删掉时才删本次新建的磁盘文件。
+fn cleanup_imported_assets(
+    connection: &rusqlite::Connection,
+    data_dir: &Path,
+    project_id: &str,
+    imported: &[ImportedAsset],
+) {
+    for asset in imported {
+        let _ = connection.execute(
+            "DELETE FROM project_assets WHERE project_id=?1 AND asset_id=?2",
+            rusqlite::params![project_id, asset.id],
+        );
+        let _ = connection.execute(
+            "DELETE FROM asset_origins WHERE project_id=?1 AND asset_id=?2",
+            rusqlite::params![project_id, asset.id],
+        );
+        if asset.created_row {
+            let deleted = connection
+                .execute(
+                    "DELETE FROM assets WHERE id=?1 AND NOT EXISTS (SELECT 1 FROM project_assets WHERE asset_id=?1)",
+                    [&asset.id],
+                )
+                .unwrap_or(0);
+            if deleted > 0 {
+                remove_created_file(data_dir, &asset.path, asset.created_file);
+            }
+        }
+    }
+}
+
 /// 导入主体：素材复制进 CAS，项目 / 画布 / 运行记录落库。
 ///
 /// 单个素材失败不会中断整个导入：失败原因写进 `warnings`，画布对应的节点保持为空。
+///
+/// 落库原子性：资产逐个写入（`runs::save_asset` 自带事务，无法并入外层事务），
+/// 这里在内存中记录每个素材是否新建了文件/资产行；后续项目 / 画布 / 运行记录
+/// 任一步失败时做补偿清理，删除本次新建的资产行、关联与磁盘文件。
 pub async fn import_document(
     state: &AppState,
     document: &Value,
@@ -917,8 +982,13 @@ pub async fn import_document(
     let data_dir = state.data_dir.clone();
     let client =
         crate::http_client().map_err(|message| AppError::new("UNAVAILABLE_HTTP", message, false))?;
+    let path =
+        runs::db_path(state).map_err(|message| AppError::new("STORAGE_DB_FAILED", message, false))?;
+    let connection =
+        db::open(&path).map_err(|message| AppError::new("STORAGE_DB_FAILED", message, false))?;
 
     let mut asset_ids: HashMap<String, String> = HashMap::new();
+    let mut imported_assets: Vec<ImportedAsset> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut asset_count = 0usize;
 
@@ -947,10 +1017,35 @@ pub async fn import_document(
                     "legacy": { "source": raw }
                 });
                 let kind = guess_kind(&mime, raw);
+                let relative = cas_relative_path(&bytes, kind, &mime);
+                let created_file = !data_dir.join(&relative).exists();
                 let mut asset = assets::store_bytes(&data_dir, &bytes, kind, &mime, provenance)
                     .map_err(|message| AppError::new("STORAGE_ASSET_FAILED", message, false))?;
                 asset.provenance["legacy"]["sourceKind"] = json!(source.kind);
-                runs::save_asset(state, &asset)?;
+                let existed_row = match connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM assets WHERE id=?1)",
+                    [&asset.id],
+                    |row| row.get::<_, i64>(0),
+                ) {
+                    Ok(exists) => exists != 0,
+                    Err(error) => {
+                        remove_created_file(&data_dir, &asset.path, created_file);
+                        return Err(storage_error(error.to_string()));
+                    }
+                };
+                if let Err(error) = runs::save_asset(state, &asset) {
+                    // 资产行原本就存在时文件可能被其它项目共用，不能删。
+                    if created_file && !existed_row {
+                        remove_created_file(&data_dir, &asset.path, true);
+                    }
+                    return Err(error);
+                }
+                imported_assets.push(ImportedAsset {
+                    id: asset.id.clone(),
+                    path: asset.path.clone(),
+                    created_file,
+                    created_row: !existed_row,
+                });
                 asset_ids.insert(raw.to_string(), asset.id.clone());
                 asset_count += 1;
             }
@@ -963,38 +1058,52 @@ pub async fn import_document(
         build_legacy_board(document, &project_id, &board_id, &asset_ids);
     warnings.append(&mut board_warnings);
 
-    let path =
-        runs::db_path(state).map_err(|message| AppError::new("STORAGE_DB_FAILED", message, false))?;
-    let connection =
-        db::open(&path).map_err(|message| AppError::new("STORAGE_DB_FAILED", message, false))?;
     let now = chrono::Utc::now().to_rfc3339();
-    connection
-        .execute(
-            "INSERT INTO studio_projects (id, name, payload, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)
-             ON CONFLICT(id) DO UPDATE SET name=excluded.name, payload=excluded.payload, updated_at=excluded.updated_at",
-            rusqlite::params![
-                project_id,
-                project.get("name").and_then(Value::as_str).unwrap_or("导入的旧项目"),
-                serde_json::to_string(&project).map_err(|error| storage_error(error.to_string()))?,
-                now
-            ],
-        )
-        .map_err(|error| storage_error(error.to_string()))?;
-    connection
-        .execute(
-            "INSERT INTO boards (id, project_id, name, payload, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)
-             ON CONFLICT(id) DO UPDATE SET name=excluded.name, payload=excluded.payload, updated_at=excluded.updated_at",
-            rusqlite::params![
-                board_id,
-                project_id,
-                board.get("name").and_then(Value::as_str).unwrap_or("导入画布"),
-                serde_json::to_string(&board).map_err(|error| storage_error(error.to_string()))?,
-                now
-            ],
-        )
-        .map_err(|error| storage_error(error.to_string()))?;
-    for run in &imported_runs {
-        runs::save_run(state, run).map_err(|message| storage_error(message))?;
+    let persist = (|| -> Result<(), AppError> {
+        let transaction = connection
+            .unchecked_transaction()
+            .map_err(|error| storage_error(error.to_string()))?;
+        transaction
+            .execute(
+                "INSERT INTO studio_projects (id, name, payload, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)
+                 ON CONFLICT(id) DO UPDATE SET name=excluded.name, payload=excluded.payload, updated_at=excluded.updated_at",
+                rusqlite::params![
+                    project_id,
+                    project.get("name").and_then(Value::as_str).unwrap_or("导入的旧项目"),
+                    serde_json::to_string(&project).map_err(|error| storage_error(error.to_string()))?,
+                    now
+                ],
+            )
+            .map_err(|error| storage_error(error.to_string()))?;
+        transaction
+            .execute(
+                "INSERT INTO boards (id, project_id, name, payload, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+                 ON CONFLICT(id) DO UPDATE SET name=excluded.name, payload=excluded.payload, updated_at=excluded.updated_at",
+                rusqlite::params![
+                    board_id,
+                    project_id,
+                    board.get("name").and_then(Value::as_str).unwrap_or("导入画布"),
+                    serde_json::to_string(&board).map_err(|error| storage_error(error.to_string()))?,
+                    now
+                ],
+            )
+            .map_err(|error| storage_error(error.to_string()))?;
+        transaction
+            .commit()
+            .map_err(|error| storage_error(error.to_string()))?;
+        // runs::save_run 自己开连接落库，无法加入上面的 transaction；
+        // 失败时由外层按 project_id 补偿删除本次写入的运行记录。
+        for run in &imported_runs {
+            runs::save_run(state, run).map_err(storage_error)?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = persist {
+        let _ = connection.execute("DELETE FROM runs WHERE project_id=?1", [&project_id]);
+        let _ = connection.execute("DELETE FROM boards WHERE project_id=?1", [&project_id]);
+        let _ = connection.execute("DELETE FROM studio_projects WHERE id=?1", [&project_id]);
+        cleanup_imported_assets(&connection, &data_dir, &project_id, &imported_assets);
+        return Err(error);
     }
 
     Ok(LegacyImportResult {
@@ -1376,5 +1485,99 @@ mod tests {
         assert!(result.warnings.iter().any(|item| item.contains("未能导入")), "{:?}", result.warnings);
         // 画布照样建出来，节点保持为空
         assert!(result.board["nodes"]["node_portrait_1"]["data"]["selectedAssetId"].is_null());
+    }
+
+    #[test]
+    fn percent_decode_handles_multibyte_after_percent_without_panicking() {
+        assert_eq!(percent_decode("a%20b"), "a b");
+        assert_eq!(percent_decode("%E4%B8%AD"), "中");
+        // `%` 后跟多字节 UTF-8 时切片不是合法 UTF-8，按字面保留即可。
+        assert_eq!(percent_decode("a%中文"), "a%中文");
+        assert_eq!(percent_decode("trade%zz"), "trade%zz");
+    }
+
+    fn single_data_url_document() -> Value {
+        let mut document = legacy();
+        document["referenceBindings"] = json!([]);
+        document["candidates"] = json!([]);
+        document["storyboards"] = json!([]);
+        document["characters"][0]["portraitUrl"] = json!("data:image/png;base64,aGVsbG8=");
+        document["shots"] = json!([document["shots"][0].clone()]);
+        document
+    }
+
+    fn count_files(path: &Path) -> usize {
+        let Ok(entries) = std::fs::read_dir(path) else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .map(|entry| {
+                let path = entry.path();
+                if path.is_dir() {
+                    count_files(&path)
+                } else {
+                    1
+                }
+            })
+            .sum()
+    }
+
+    /// 素材 save_asset 失败时要删掉刚写入的 CAS 文件。
+    #[tokio::test]
+    async fn import_document_removes_file_when_save_asset_fails() {
+        let data = tempfile::tempdir().expect("data");
+        let state = crate::AppState {
+            db_path: std::sync::Mutex::new(data.path().join("frameforge.sqlite3")),
+            data_dir: data.path().to_path_buf(),
+        };
+        let connection = db::open(&state.db_path.lock().expect("lock").clone()).expect("db");
+        connection
+            .execute_batch(
+                "CREATE TRIGGER fail_asset_insert BEFORE INSERT ON assets BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )
+            .expect("trigger");
+        drop(connection);
+
+        let document = single_data_url_document();
+        let error = import_document(&state, &document, &[])
+            .await
+            .expect_err("资产落库失败应返回错误");
+        assert_eq!(error.code, "STORAGE_DB_FAILED");
+        assert_eq!(count_files(&data.path().join("assets")), 0);
+    }
+
+    /// 后续 project/board/runs 落库失败时，清理本次写入的资产行、关联与文件。
+    #[tokio::test]
+    async fn import_document_cleans_assets_when_project_insert_fails() {
+        let data = tempfile::tempdir().expect("data");
+        let state = crate::AppState {
+            db_path: std::sync::Mutex::new(data.path().join("frameforge.sqlite3")),
+            data_dir: data.path().to_path_buf(),
+        };
+        let connection = db::open(&state.db_path.lock().expect("lock").clone()).expect("db");
+        connection
+            .execute_batch(
+                "CREATE TRIGGER fail_project_insert BEFORE INSERT ON studio_projects BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )
+            .expect("trigger");
+        drop(connection);
+
+        let document = single_data_url_document();
+        let error = import_document(&state, &document, &[])
+            .await
+            .expect_err("项目落库失败应返回错误");
+        assert_eq!(error.code, "STORAGE_IO");
+
+        let connection = db::open(&state.db_path.lock().expect("lock").clone()).expect("db");
+        let assets: i64 = connection
+            .query_row("SELECT COUNT(*) FROM assets", [], |row| row.get(0))
+            .expect("assets");
+        let memberships: i64 = connection
+            .query_row("SELECT COUNT(*) FROM project_assets", [], |row| row.get(0))
+            .expect("project_assets");
+        assert_eq!(assets, 0);
+        assert_eq!(memberships, 0);
+        assert_eq!(count_files(&data.path().join("assets")), 0);
     }
 }

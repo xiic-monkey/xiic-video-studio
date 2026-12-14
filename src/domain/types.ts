@@ -342,6 +342,21 @@ export interface StudioProject {
   updatedAt: string;
 }
 
+/**
+ * 用户自建的提示词模板。
+ *
+ * 一整段可复用的提示词：起个名字存起来，任意节点上一键插入。
+ * 与内置槽位预设分工：预设管画面风格这一层，模板管用户自己写的那段描述。
+ * 跨项目共用（个人素材），所以不带 projectId。
+ */
+export interface PromptTemplate {
+  id: string;
+  name: string;
+  body: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 /** 内置模型目录条目：新增模型只改目录，不改代码。 */
 export interface CatalogModel {
   id: string;

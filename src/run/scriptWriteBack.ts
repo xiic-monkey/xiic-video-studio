@@ -50,11 +50,14 @@ function targetNode(run: RunRecord): BoardNode | undefined {
  */
 export async function applyTextOutput(run: RunRecord): Promise<void> {
   if (run.status !== 'succeeded') return;
-  const node = targetNode(run);
-  if (!node || node.type !== 'text') return;
+  const initial = targetNode(run);
+  if (!initial || initial.type !== 'text') return;
   const text = await runText(run);
   if (!text) return;
   const output = text.trim();
+  // await 期间用户可能编辑过节点、删掉节点或切了画布：重新取当前节点再比较与写回。
+  const node = targetNode(run);
+  if (!node || node.type !== 'text') return;
   if (!output || output === String(node.data.output ?? '')) return;
   useBoardStore.getState().apply({ type: 'setNodeData', nodeId: node.id, patch: { output } }, { history: false });
 }
@@ -68,12 +71,15 @@ export async function applyTextOutput(run: RunRecord): Promise<void> {
  */
 export async function applyScriptOutput(run: RunRecord): Promise<void> {
   if (run.status !== 'succeeded') return;
-  const node = targetNode(run);
-  if (!node || node.type !== 'script') return;
+  const initial = targetNode(run);
+  if (!initial || initial.type !== 'script') return;
   const text = await runText(run);
   if (!text) return;
   const payload = parseScriptPayload(text);
   if (!payload) return;
+  // await 期间用户可能编辑过节点、删掉节点或切了画布：重新取当前节点再比较字段。
+  const node = targetNode(run);
+  if (!node || node.type !== 'script') return;
   const patch: Record<string, unknown> = {};
   if (payload.script && payload.script !== node.data.body) patch.body = payload.script;
   if (payload.beats && payload.beats !== node.data.beats) patch.beats = payload.beats;
@@ -96,12 +102,15 @@ export async function applyScriptOutput(run: RunRecord): Promise<void> {
  */
 export async function applyCharacterProfileOutput(run: RunRecord): Promise<void> {
   if (run.status !== 'succeeded') return;
-  const node = targetNode(run);
-  if (!node || node.type !== 'character_profile') return;
+  const initial = targetNode(run);
+  if (!initial || initial.type !== 'character_profile') return;
   const text = await runText(run);
   if (!text) return;
   const profile = parseCharacterProfile(text);
   if (!profile) return;
+  // await 期间用户可能编辑过节点、删掉节点或切了画布：重新取当前节点再比较字段。
+  const node = targetNode(run);
+  if (!node || node.type !== 'character_profile') return;
   const characterName = String(node.data.characterName ?? '').trim();
   const existing = String(node.data.profile ?? '').trim();
   const patch: Record<string, unknown> = {};
@@ -127,12 +136,16 @@ export async function applyCharacterProfileOutput(run: RunRecord): Promise<void>
  */
 export async function applyChapterScriptOutput(run: RunRecord): Promise<void> {
   if (run.status !== 'succeeded') return;
-  const node = targetNode(run);
-  if (!node || node.type !== 'chapter_script') return;
+  const initial = targetNode(run);
+  if (!initial || initial.type !== 'chapter_script') return;
   const text = await runText(run);
   if (!text) return;
   const body = parseChapterScript(text);
-  if (!body || body === node.data.body) return;
+  if (!body) return;
+  // await 期间用户可能编辑过节点、删掉节点或切了画布：重新取当前节点再比较。
+  const node = targetNode(run);
+  if (!node || node.type !== 'chapter_script') return;
+  if (body === node.data.body) return;
   useBoardStore.getState().apply({ type: 'setNodeData', nodeId: node.id, patch: { body } }, { history: false });
 }
 
@@ -147,12 +160,15 @@ export async function applyChapterScriptOutput(run: RunRecord): Promise<void> {
  */
 export async function applyLocationProfileOutput(run: RunRecord): Promise<void> {
   if (run.status !== 'succeeded') return;
-  const node = targetNode(run);
-  if (!node || node.type !== 'location_profile') return;
+  const initial = targetNode(run);
+  if (!initial || initial.type !== 'location_profile') return;
   const text = await runText(run);
   if (!text) return;
   const profile = parseLocationProfile(text);
   if (!profile) return;
+  // await 期间用户可能编辑过节点、删掉节点或切了画布：重新取当前节点再比较字段。
+  const node = targetNode(run);
+  if (!node || node.type !== 'location_profile') return;
   const existing = String(node.data.profile ?? '').trim();
   const patch: Record<string, unknown> = {};
   if (text !== node.data.data) patch.data = text;
@@ -176,12 +192,15 @@ export async function applyLocationProfileOutput(run: RunRecord): Promise<void> 
  */
 export async function applyLocationVariantOutput(run: RunRecord): Promise<void> {
   if (run.status !== 'succeeded') return;
-  const node = targetNode(run);
-  if (!node || node.type !== 'location_variant') return;
+  const initial = targetNode(run);
+  if (!initial || initial.type !== 'location_variant') return;
   const text = await runText(run);
   if (!text) return;
   const variant = parseLocationVariant(text);
   if (!variant) return;
+  // await 期间用户可能编辑过节点、删掉节点或切了画布：重新取当前节点再比较字段。
+  const node = targetNode(run);
+  if (!node || node.type !== 'location_variant') return;
   const locationName = String(node.data.locationName ?? '').trim();
   const description = formatLocationVariant(variant, locationName);
   if (!description || description === node.data.description) return;
@@ -198,12 +217,15 @@ export async function applyLocationVariantOutput(run: RunRecord): Promise<void> 
  */
 export async function applyShotBreakdownOutput(run: RunRecord): Promise<void> {
   if (run.status !== 'succeeded') return;
-  const node = targetNode(run);
-  if (!node || node.type !== 'shot_breakdown') return;
+  const initial = targetNode(run);
+  if (!initial || initial.type !== 'shot_breakdown') return;
   const text = await runText(run);
   if (!text) return;
   const breakdown = parseShotBreakdown(text);
   if (!breakdown) return;
+  // await 期间用户可能编辑过节点、删掉节点或切了画布：重新取当前节点再比较字段。
+  const node = targetNode(run);
+  if (!node || node.type !== 'shot_breakdown') return;
   const patch: Record<string, unknown> = {};
   if (text !== node.data.data) patch.data = text;
   const formatted = formatShotBreakdown(breakdown);
@@ -221,12 +243,15 @@ export async function applyShotBreakdownOutput(run: RunRecord): Promise<void> {
  */
 export async function applyShotPromptOutput(run: RunRecord): Promise<void> {
   if (run.status !== 'succeeded') return;
-  const node = targetNode(run);
-  if (!node || node.type !== 'shot_prompt') return;
+  const initial = targetNode(run);
+  if (!initial || initial.type !== 'shot_prompt') return;
   const text = await runText(run);
   if (!text) return;
   const parsed = parseShotPrompt(text);
   if (!parsed) return;
+  // await 期间用户可能编辑过节点、删掉节点或切了画布：重新取当前节点再比较字段。
+  const node = targetNode(run);
+  if (!node || node.type !== 'shot_prompt') return;
   const patch: Record<string, unknown> = {};
   if (parsed.prompt !== node.data.output) patch.output = parsed.prompt;
   if (parsed.negative !== String(node.data.negative ?? '')) patch.negative = parsed.negative;

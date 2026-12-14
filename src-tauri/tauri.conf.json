@@ -21,7 +21,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' https: data: blob:; img-src 'self' https: data: blob: frameforge-media:; style-src 'self' 'unsafe-inline' https:; font-src 'self' https: data:; connect-src 'self' https:; media-src 'self' https: data: blob: frameforge-media:"
+      "csp": "default-src 'self' https: data: blob:; img-src 'self' https: data: blob: http://127.0.0.1:*; style-src 'self' 'unsafe-inline' https:; font-src 'self' https: data:; connect-src 'self' https:; media-src 'self' https: data: blob: http://127.0.0.1:*"
     }
   },
   "bundle": {

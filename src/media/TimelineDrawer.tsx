@@ -38,6 +38,10 @@ export function TimelineDrawer({ projectId, boardId }: { projectId?: string; boa
   // ref 始终是「已提交状态」的唯一真相，state 仅用于渲染。
   const timelineRef = useRef<TimelineData | undefined>(undefined);
   const revisionRef = useRef(0);
+  // 写队列按「项目 + 画布」作用域隔离：切走之后旧任务不能再写新时间线的状态。
+  const scopeKey = `${projectId ?? ''}|${boardId ?? ''}`;
+  const scopeRef = useRef(scopeKey);
+  scopeRef.current = scopeKey;
   const writeChain = useRef<Promise<void>>(Promise.resolve());
   function enqueue(task: () => Promise<void>): Promise<void> {
     const run = writeChain.current.then(task, task);
@@ -51,13 +55,21 @@ export function TimelineDrawer({ projectId, boardId }: { projectId?: string; boa
     setRevision(rev);
   }
 
+  // 切项目/画布：勾选属于旧时间线，写队列重置；在途请求的结果由作用域检查丢弃。
+  useEffect(() => {
+    setSelected([]);
+    setBusy(false);
+    writeChain.current = Promise.resolve();
+  }, [projectId, boardId]);
+
   useEffect(() => {
     let active = true;
     if (!projectId) { setAssets([]); setTimeline(undefined); return; }
     void Promise.all([listAssets(projectId), listProductionEntityPage(projectId, 'timeline')]).then(([projectAssets, entities]) => {
       if (!active) return;
       setAssets(projectAssets);
-      const existing = entities.find((entity) => entity.id === preferredTimelineId)
+      // 优先按 id 找，但同项目切画布时旧画布的时间线不能带过来：有 boardId 就必须匹配当前画布。
+      const existing = entities.find((entity) => entity.id === preferredTimelineId && (!entity.payload.boardId || entity.payload.boardId === boardId))
         ?? entities.find((entity) => entity.id === `${projectId}:${boardId}:compose`)
         ?? entities.find((entity) => entity.payload.boardId === boardId && entity.payload.assemblyScope === 'episode');
       if (existing) {
@@ -116,7 +128,9 @@ export function TimelineDrawer({ projectId, boardId }: { projectId?: string; boa
   /** 提交一次编辑：在串行队列里基于最新 timeline/revision 计算并落库。 */
   function save(mutate: (current: TimelineData) => TimelineData): Promise<boolean> {
     let ok = false;
+    const scope = scopeRef.current;
     const task = async () => {
+      if (scopeRef.current !== scope) return;
       const current = timelineRef.current;
       if (!projectId || !current) return;
       const next = mutate(current);
@@ -129,13 +143,15 @@ export function TimelineDrawer({ projectId, boardId }: { projectId?: string; boa
       setBusy(true); setError(''); setSaved('');
       try {
         const result = await commitTimelineEdit(projectId, next.id, revisionRef.current, next as unknown as Record<string, unknown>);
+        // 提交期间切了项目/画布：旧结果不能覆盖新作用域的时间线。
+        if (scopeRef.current !== scope) return;
         setLoaded(next, result.revisionMap[next.id] ?? revisionRef.current + 1);
         setSaved('已保存');
         if (validation.warnings.length) setError(`已保存，但有提示：${validation.warnings.join('、')}`);
         ok = true;
       } catch (reason) {
-        setError(describeSaveError(reason));
-      } finally { setBusy(false); }
+        if (scopeRef.current === scope) setError(describeSaveError(reason));
+      } finally { if (scopeRef.current === scope) setBusy(false); }
     };
     return enqueue(task).then(() => ok);
   }
@@ -155,17 +171,23 @@ export function TimelineDrawer({ projectId, boardId }: { projectId?: string; boa
 
   async function replaceClip(clipId: string, assetId: string, sourceInTicks: number, sourceOutTicks: number, acknowledgeShorter: boolean) {
     if (!projectId) return;
+    const scope = scopeRef.current;
     await enqueue(async () => {
+      if (scopeRef.current !== scope) return;
       const current = timelineRef.current;
       if (!current) return;
       setBusy(true); setError('');
       try {
         const result = await replaceTimelineClip(projectId, current.id, revisionRef.current, clipId, assetId, sourceInTicks, sourceOutTicks, acknowledgeShorter);
+        // 提交期间切了项目/画布：旧结果不能覆盖新作用域的时间线。
+        if (scopeRef.current !== scope) return;
         const next = { ...current, clips: current.clips.map((clip) => clip.id === clipId ? { ...clip, assetId, sourceInTicks, sourceOutTicks } : clip), revision: current.revision + 1 };
         setLoaded(next, result.revisionMap[current.id] ?? revisionRef.current + 1);
         setSaved('已替换镜头素材');
-      } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
-      finally { setBusy(false); }
+      } catch (reason) {
+        if (scopeRef.current === scope) setError(reason instanceof Error ? reason.message : String(reason));
+      }
+      finally { if (scopeRef.current === scope) setBusy(false); }
     });
   }
 
@@ -191,15 +213,22 @@ export function TimelineDrawer({ projectId, boardId }: { projectId?: string; boa
 
   async function createCompose() {
     if (!projectId || !boardId || !selected.length) return;
+    // 勾选可能来自旧项目/画布：只保留当前 assets 里真实存在的素材，找不到的直接忽略。
+    const picked = selected
+      .map((id) => assets.find((asset) => asset.id === id))
+      .filter((asset): asset is AssetRef => asset !== undefined);
+    if (!picked.length) return;
+    const scope = scopeRef.current;
     setBusy(true); setError('');
     try {
-      const next = createLocalCompose(projectId, boardId, selected.map((id) => assets.find((asset) => asset.id === id)!).map((asset) => ({ id: asset.id, duration: asset.duration })));
+      const next = createLocalCompose(projectId, boardId, picked.map((asset) => ({ id: asset.id, duration: asset.duration })));
       const validation = validateTimelineForSave(next, probedAssets);
       if (validation.errors.length) { setError(`合成时间线有问题，未创建：${validation.errors.join('、')}`); return; }
       const result = await createLocalComposeEntity(projectId, boardId, next as unknown as Record<string, unknown>);
+      if (scopeRef.current !== scope) return;
       setLoaded(next, result.revisionMap[next.id] ?? 1); setCueText(''); setSaved('合成时间线已创建');
-    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
-    finally { setBusy(false); }
+    } catch (reason) { if (scopeRef.current === scope) setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { if (scopeRef.current === scope) setBusy(false); }
   }
 
   async function importSrt() {

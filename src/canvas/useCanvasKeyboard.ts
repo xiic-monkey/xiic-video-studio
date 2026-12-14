@@ -4,6 +4,7 @@ import { placeCopy } from '../domain/graph/placement';
 import { importClipboardImage, isTauri, type ImportedPath } from '../services/tauri';
 import { useBoardStore } from '../stores/boardStore';
 import { useStudioStore } from '../stores/studioStore';
+import { hasOpenDialog } from '../ui/Dialog';
 import * as clipboard from './clipboard';
 import { measuredSizes } from './mapping';
 
@@ -33,6 +34,8 @@ export function useCanvasKeyboard({
 }) {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      // 任一模态弹窗打开时画布快捷键全部让路；弹窗自己的 Esc/焦点陷阱走 capture 监听。
+      if (hasOpenDialog()) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
       const store = useBoardStore.getState();

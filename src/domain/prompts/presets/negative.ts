@@ -19,4 +19,11 @@ export const NEGATIVE_PRESETS: NegativePreset[] = [
   { id: 'neg-crowd', label: '拥挤杂乱', text: '杂乱背景、拥挤人群、堆叠杂物、喧闹反射' },
   { id: 'neg-ugly', label: '审美崩坏', text: '审美粗糙、廉价影楼感、俗艳配色、构图杂乱、表情僵硬' },
   { id: 'neg-blood', label: '血腥猎奇', text: '血腥、内脏、伤口特写、断肢、恐怖惊悚' },
+  { id: 'neg-artifact', label: '画质瑕疵', text: '压缩伪影、色彩断层、锯齿、涂抹感、过度锐化' },
+  { id: 'neg-shadow', label: '脏光影', text: '硬边阴影、脏边、光晕溢出、死黑暗部、彩色溢色' },
+  { id: 'neg-repeat', label: '重复穿帮', text: '重复窗户、重复花纹、镜像穿帮、双影、左右不一致' },
+  { id: 'neg-scifi', label: '科幻穿帮', text: '飞船引擎、机甲关节、发光面板、悬浮界面、能量盾' },
+  { id: 'neg-ancient', label: '古装穿帮', text: '现代拉链、塑料拉链、球鞋、手表、眼镜、羽绒服' },
+  { id: 'neg-crop', label: '构图裁切', text: '主体出画、头顶被切、人物断肢、大面积空白、构图失衡' },
+  { id: 'neg-express', label: '表情僵硬', text: '假笑、表情僵硬、眼神无光、嘴角下垂、面部无表情' },
 ];

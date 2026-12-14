@@ -1,65 +1,33 @@
-import { useMemo, useState } from 'react';
-import { Check, X } from 'lucide-react';
-import {
-  negativePresets,
-  presetGroups,
-  slotPresets,
-  slotPresetsOf,
-  STYLE_SLOTS,
-  type SlotPreset,
-  type StyleSlot,
-} from '../domain/prompts/stylePresets';
+import { useState } from 'react';
+import { ChevronRight, X } from 'lucide-react';
+import { findStylePack, slotPresetsOf, STYLE_SLOTS, type NegativePreset, type SlotPreset, type StyleSlot } from '../domain/prompts/stylePresets';
+import { slotConflicts, yieldedStyleFields } from '../domain/prompts/conflict';
 import type { NodeStyleSlots } from '../domain/prompts/compose';
+import { PresetPickerDialog } from './PresetPickerDialog';
 
 interface Props {
   slots: NodeStyleSlots;
-  /** 项目风格包名：有值时提示「这一段已经由项目风格提供」。 */
-  projectPackLabel?: string;
+  /** 项目风格包 id：有值时提示「这一段已经由项目风格提供」。 */
+  projectPackId?: string;
   onChange(slot: StyleSlot, presetId: string | undefined): void;
   onNegative(text: string): void;
 }
 
-/** 搜索用的归一化：忽略大小写、空格与连字符。 */
-function normalize(text: string): string {
-  return text.toLowerCase().replace(/[\s-]+/g, '');
-}
-
 /**
- * 节点级槽位预设。
+ * 节点级槽位预设（侧栏里的那一段）。
+ *
+ * 侧栏很窄，而预设目录已经 148 条，所以这里只放两样东西：
+ * - 六行摘要：每个槽位当前选了什么，一眼扫完，也好单独清除；
+ * - 一个「浏览预设」入口：真正挑预设时弹窗打开。
+ *
+ * 不在这里平铺整个预设库：那样会常驻占掉六百多像素，
+ * 把提示词预览、参考图、运行记录全挤出视口。
  *
  * 槽内互斥、槽间叠加：选了同一槽的另一个预设就是替换，不是追加 ——
  * 自由叠加的提示词是互相矛盾的，出图是糊的。
- *
- * 交互上分两层：
- * - 上面六行是「当前选了什么」，一眼能看完，也好清除；
- * - 下面是预设库，一个搜索框统管全部预设。
- *
- * 不用原生 select 的原因：题材 32 条、场景 34 条，加上其它四个槽位一共 150 多条，
- * 分组下拉没法搜、也没法一眼比较。业内（ComfyUI 风格选择器、即梦风格面板）
- * 都是「搜索 + 分组列表」这个结构。
  */
-export function NodeStylePicker({ slots, projectPackLabel, onChange, onNegative }: Props) {
-  const [query, setQuery] = useState('');
-  const [slotFilter, setSlotFilter] = useState<StyleSlot | 'all'>('all');
-  const all = useMemo(() => slotPresets(), []);
-  const needle = normalize(query.trim());
-
-  /** 命中的预设。按槽位分组，槽内再按分类分组。 */
-  const matched = useMemo(() => {
-    const inSlot = slotFilter === 'all' ? all : all.filter((preset) => preset.slot === slotFilter);
-    if (!needle) return inSlot;
-    return inSlot.filter((preset) =>
-      normalize(preset.label).includes(needle)
-      || normalize(preset.id).includes(needle)
-      || normalize(preset.group).includes(needle)
-      || normalize(preset.fragment).includes(needle));
-  }, [all, needle, slotFilter]);
-
-  /** 每个槽位下命中的分组。 */
-  const bySlot = useMemo(() => STYLE_SLOTS.map((slot) => {
-    const presets = matched.filter((preset) => preset.slot === slot.key);
-    return { slot, presets, groups: presetGroups(presets) };
-  }).filter((entry) => entry.presets.length), [matched]);
+export function NodeStylePicker({ slots, projectPackId, onChange, onNegative }: Props) {
+  const [pickerOpen, setPickerOpen] = useState(false);
 
   const currentLabel = (slot: StyleSlot): string => {
     const id = slots[slot];
@@ -67,24 +35,64 @@ export function NodeStylePicker({ slots, projectPackLabel, onChange, onNegative 
     return slotPresetsOf(slot).find((preset) => preset.id === id)?.label ?? '';
   };
 
+  /** 已经设了值的槽位数：摘要行上给个计数，不用逐行数。 */
+  const setCount = STYLE_SLOTS.filter((slot) => slots[slot.key]).length;
+
+  const pack = projectPackId ? findStylePack(projectPackId) : undefined;
+  /** 节点跟项目不是一路的槽位（题材、画面风格）。 */
+  const conflicts = slotConflicts(projectPackId, slots);
+  /** 项目被节点顶掉的那几项。 */
+  const yielded = yieldedStyleFields(slots);
+
   function pick(preset: SlotPreset) {
     onChange(preset.slot, preset.id);
   }
 
+  function pickNegative(preset: NegativePreset) {
+    onNegative(preset.text);
+  }
+
+  const conflictText = conflicts
+    .map((item) => `节点${item.slotLabel}「${item.presetLabel}」与项目风格「${item.packLabel}」不是一路（${item.presetFamily} / ${item.packFamily}）`)
+    .join('；');
+  const yieldText = yielded.length
+    ? `项目「${pack?.label ?? ''}」的${yielded.join('、')}不再注入，只保留项目负向。`
+    : '';
+
   return (
     <div className="node-style-picker">
-      {projectPackLabel && (
-        <p className="inspector-note">项目风格「{projectPackLabel}」已自动注入本节点，这里只加这个节点特有的要求。</p>
-      )}
+      {conflicts.length ? (
+        <p className="inspector-note">
+          {conflictText}。
+          {yieldText}
+        </p>
+      ) : pack && yielded.length ? (
+        <p className="inspector-note">
+          节点在自己这一层选过了，{yieldText}
+        </p>
+      ) : pack ? (
+        <p className="inspector-note">项目风格「{pack.label}」已自动注入本节点，这里只加这个节点特有的要求。</p>
+      ) : null}
 
-      {/* 当前选择：一行一个槽位，选了什么一眼扫完。 */}
+      {/* 摘要：六行，一个槽位一行。 */}
       <div className="node-style-slots">
         {STYLE_SLOTS.map((slot) => {
           const label = currentLabel(slot.key);
+          const conflict = conflicts.find((item) => item.slot === slot.key);
           return (
             <div key={slot.key} className="node-style-slot-row">
               <span className="node-style-slot-name">{slot.label}</span>
-              <b className={label ? '' : 'empty'}>{label || '未设置'}</b>
+              <span className="node-style-slot-value">
+                <b className={label ? '' : 'empty'}>{label || '未设置'}</b>
+                {conflict && (
+                  <span
+                    className="node-style-conflict"
+                    title={`与项目风格「${conflict.packLabel}」不一致：项目是${conflict.packFamily}，节点${conflict.slotLabel}是${conflict.presetFamily}`}
+                  >
+                    与项目风格冲突
+                  </span>
+                )}
+              </span>
               {label && (
                 <button
                   type="button"
@@ -101,88 +109,23 @@ export function NodeStylePicker({ slots, projectPackLabel, onChange, onNegative 
         })}
       </div>
 
-      {/* 预设库：一个搜索框管全部槽位。 */}
-      <div className="node-style-library">
-        <input
-          type="search"
-          value={query}
-          aria-label="搜索预设"
-          placeholder="搜索预设：西方奇幻、雨夜、赛博朋克…"
-          onChange={(event) => setQuery(event.target.value)}
-        />
-        {/* 槽位筛选：全部预设摊在一起有 150 多条，得能按维度缩。 */}
-        <div className="node-style-filter">
-          <button
-            type="button"
-            className={`node-style-filter-chip ${slotFilter === 'all' ? 'active' : ''}`}
-            aria-pressed={slotFilter === 'all'}
-            onClick={() => setSlotFilter('all')}
-          >
-            全部
-          </button>
-          {STYLE_SLOTS.map((slot) => (
-            <button
-              key={slot.key}
-              type="button"
-              className={`node-style-filter-chip ${slotFilter === slot.key ? 'active' : ''}`}
-              aria-pressed={slotFilter === slot.key}
-              onClick={() => setSlotFilter(slot.key)}
-            >
-              {slot.label}
-            </button>
-          ))}
-        </div>
-        <div className="node-style-library-list">
-          {!bySlot.length && (
-            <p className="inspector-note">没有匹配的预设。</p>
-          )}
-          {bySlot.map(({ slot, presets, groups }) => (
-            <section key={slot.key} className="node-style-library-group">
-              <h4>{slot.label}</h4>
-              {groups.map((group) => (
-                <div key={group} className="node-style-library-subgroup">
-                  <span>{group}</span>
-                  <div className="node-style-library-items">
-                    {presets.filter((preset) => preset.group === group).map((preset) => {
-                      const active = slots[slot.key] === preset.id;
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          className={`node-style-item ${active ? 'active' : ''}`}
-                          title={preset.fragment}
-                          aria-pressed={active}
-                          onClick={() => pick(preset)}
-                        >
-                          {active && <Check size={11} />}
-                          {preset.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
-            </section>
-          ))}
-        </div>
-      </div>
+      <button
+        type="button"
+        className="node-style-open"
+        onClick={() => setPickerOpen(true)}
+      >
+        <ChevronRight size={13} />
+        浏览预设
+        <span>{setCount ? `已设 ${setCount}/${STYLE_SLOTS.length}` : '未设置'}</span>
+      </button>
 
-      <div className="node-style-negative">
-        <span>负向预设</span>
-        <div className="node-style-negative-list">
-          {negativePresets().map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              className="studio-button secondary"
-              title={preset.text}
-              onClick={() => onNegative(preset.text)}
-            >
-              {preset.label}
-            </button>
-          ))}
-        </div>
-      </div>
+      <PresetPickerDialog
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        slots={slots}
+        onPick={pick}
+        onPickNegative={pickNegative}
+      />
     </div>
   );
 }

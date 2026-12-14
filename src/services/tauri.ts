@@ -4,6 +4,7 @@ import { migrateBoard } from '../domain/nodes/migrate';
 import type {
   AssetRef,
   BoardDoc,
+  PromptTemplate,
   ProviderProfile,
   RunRecord,
   StudioProject,
@@ -54,6 +55,24 @@ export async function deleteBoard(boardId: string): Promise<void> {
 export async function deleteStudioProject(projectId: string): Promise<void> {
   if (!isTauri()) return;
   await invoke('delete_studio_project', { projectId });
+}
+
+/** 列出用户自建的提示词模板（按更新时间倒序）。非 Tauri 环境返回空数组。 */
+export async function listPromptTemplates(): Promise<PromptTemplate[]> {
+  if (!isTauri()) return [];
+  return invoke<PromptTemplate[]>('list_prompt_templates');
+}
+
+/** 保存一个模板：同 id 覆盖，新建时由调用方生成 id。 */
+export async function savePromptTemplate(template: PromptTemplate): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('save_prompt_template', { template });
+}
+
+/** 删除一个模板。 */
+export async function deletePromptTemplate(templateId: string): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('delete_prompt_template', { templateId });
 }
 
 /**

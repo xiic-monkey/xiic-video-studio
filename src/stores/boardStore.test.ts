@@ -184,6 +184,27 @@ describe('boardStore 保存修订号', () => {
     expect(useBoardStore.getState().revision).toBe(1);
   });
 
+  it('保存期间切换画布：不把旧画布的修订号写到新画布', async () => {
+    const first = { ...doc(1), id: 'board_1' };
+    useBoardStore.setState({ board: first, dirty: true, saving: false, revision: 1 });
+
+    let release: (value: { revision: number }) => void = () => {};
+    saveBoard.mockImplementation(() => new Promise<{ revision: number }>((resolve) => { release = resolve; }));
+
+    const flushing = useBoardStore.getState().flush();
+    // 旧画布还在保存时切换到另一块画布。
+    const second = { ...doc(7), id: 'board_2' };
+    useBoardStore.getState().load(second);
+    // 第二次 flush 必须等在途保存结束，不能提前返回。
+    const waiting = useBoardStore.getState().flush();
+    release({ revision: 2 });
+    await Promise.all([flushing, waiting]);
+
+    expect(useBoardStore.getState().board?.id).toBe('board_2');
+    expect(useBoardStore.getState().revision).toBe(7);
+    expect(saveBoard).toHaveBeenCalledTimes(1);
+  });
+
   it('修订冲突后重试会取最新修订号重新落库', async () => {
     saveBoard
       .mockRejectedValueOnce(new Error('PRODUCTION_REVISION_CONFLICT'))

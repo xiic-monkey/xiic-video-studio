@@ -38,6 +38,43 @@ pub async fn execute(
         .await
         .map_err(|error| map_reqwest(error, LABEL))?;
     let value = read_json(response, LABEL).await?;
+    let status = value
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let upstream_error = value.get("error").filter(|error| !error.is_null());
+    // failed / cancelled 也是 HTTP 200：不先看 status 会把上游错误当成功。
+    if matches!(status.as_str(), "failed" | "cancelled" | "canceled") {
+        let fallback = if matches!(status.as_str(), "cancelled" | "canceled") {
+            "Responses 请求已取消"
+        } else {
+            "Responses 请求失败"
+        };
+        let message = upstream_error
+            .and_then(error_message)
+            .unwrap_or_else(|| fallback.to_string());
+        return Err(AppError::new("PROVIDER_BAD_RESPONSE", message, false).with_raw(value.to_string()));
+    }
+    // incomplete 常带部分 output_text，但语义是未完成，不能当成功结果落盘。
+    if status == "incomplete" {
+        let reason = value
+            .pointer("/incomplete_details/reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+        let message = match reason {
+            Some(reason) => format!("Responses 响应不完整：{reason}"),
+            None => "Responses 响应不完整".to_string(),
+        };
+        return Err(AppError::new("PROVIDER_BAD_RESPONSE", message, false).with_raw(value.to_string()));
+    }
+    if let Some(error) = upstream_error {
+        // 有些兼容实现不带 status，只在 error 字段里报错。
+        let message = error_message(error).unwrap_or_else(|| "Responses 请求失败".to_string());
+        return Err(AppError::new("PROVIDER_BAD_RESPONSE", message, false).with_raw(value.to_string()));
+    }
     let text = extract_text(&value).ok_or_else(|| {
         AppError::new("PROVIDER_BAD_RESPONSE", "Responses 响应缺少 output_text", false)
             .with_raw(value.to_string())
@@ -53,6 +90,20 @@ pub async fn execute(
         task_id: None,
         raw: Some(value),
     })
+}
+
+fn error_message(error: &Value) -> Option<String> {
+    if let Some(text) = error.get("message").and_then(Value::as_str) {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    error
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
 }
 
 /// 取正文：优先顶层 `output_text`，否则遍历 `output[].content[]` 里的 `output_text`。
@@ -211,5 +262,61 @@ mod tests {
             .expect_err("auth");
         assert_eq!(error.code, "AUTH_UNAUTHORIZED");
         assert!(!error.retryable);
+    }
+
+    #[tokio::test]
+    async fn failed_status_surfaces_upstream_error_message() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/responses"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "status": "failed",
+                "error": { "code": "server_error", "message": "上游生成失败" }
+            })))
+            .mount(&server)
+            .await;
+        let error = execute(&reqwest::Client::new(), &runtime(&server.uri()), &request())
+            .await
+            .expect_err("failed 不能当成功");
+        assert_eq!(error.code, "PROVIDER_BAD_RESPONSE");
+        assert_eq!(error.message, "上游生成失败");
+    }
+
+    #[tokio::test]
+    async fn cancelled_status_is_reported_as_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/responses"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "status": "cancelled",
+                "error": { "message": "请求被上游取消" }
+            })))
+            .mount(&server)
+            .await;
+        let error = execute(&reqwest::Client::new(), &runtime(&server.uri()), &request())
+            .await
+            .expect_err("cancelled 不能当成功");
+        assert_eq!(error.code, "PROVIDER_BAD_RESPONSE");
+        assert_eq!(error.message, "请求被上游取消");
+    }
+
+    #[tokio::test]
+    async fn incomplete_status_is_not_treated_as_success() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/responses"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "status": "incomplete",
+                "incomplete_details": { "reason": "max_output_tokens" },
+                "output_text": "只有半段文本"
+            })))
+            .mount(&server)
+            .await;
+        let error = execute(&reqwest::Client::new(), &runtime(&server.uri()), &request())
+            .await
+            .expect_err("incomplete 不能当成功");
+        assert_eq!(error.code, "PROVIDER_BAD_RESPONSE");
+        assert!(error.message.contains("不完整"));
+        assert!(error.message.contains("max_output_tokens"));
     }
 }

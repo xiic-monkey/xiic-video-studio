@@ -121,14 +121,27 @@ async fn poll_loop(
             set_job_values(&db_path, &job_id, "failed", attempt);
             return;
         }
-        match gateway::poll(&client, &runtime, &model, &task_id).await {
+        let polled = gateway::poll(&client, &runtime, &model, &task_id).await;
+        // 取消检查与 poll 之间存在竞态：poll 返回后再查一次，已取消就不落结果。
+        if is_cancelled(&db_path, &run.id) {
+            let _ = gateway::cancel(&client, &runtime, &model, &task_id).await;
+            finish_cancelled(&app, &db_path, &run);
+            set_job_values(&db_path, &job_id, "cancelled", attempt);
+            return;
+        }
+        match polled {
             Ok(status) if status.status == "succeeded" => {
                 match runs::store_outputs_for_poll(&app, &db_path, &data_dir, &run, status.outputs).await
                 {
-                    Ok(assets) => finish_succeeded(&app, &db_path, &run, assets),
-                    Err(error) => finish_failed(&app, &db_path, &run, error),
+                    Ok(assets) => {
+                        finish_succeeded(&app, &db_path, &run, assets);
+                        set_job_values(&db_path, &job_id, "succeeded", attempt);
+                    }
+                    Err(error) => {
+                        finish_failed(&app, &db_path, &run, error);
+                        set_job_values(&db_path, &job_id, "failed", attempt);
+                    }
                 }
-                set_job_values(&db_path, &job_id, "succeeded", attempt);
                 return;
             }
             Ok(status) if status.status == "failed" => {
@@ -210,7 +223,9 @@ fn finish_succeeded(app: &AppHandle, db_path: &PathBuf, run: &RunRecord, assets:
     finished.output_asset_ids = assets.iter().map(|asset| asset.id.clone()).collect();
     finished.selected_asset_id = finished.output_asset_ids.first().cloned();
     finished.finished_at = Some(chrono::Utc::now().to_rfc3339());
-    let _ = runs::save_run_at(db_path, &finished);
+    if let Err(error) = runs::save_run_at(db_path, &finished) {
+        eprintln!("[jobs] 保存成功状态失败 (run={}): {error}", finished.id);
+    }
     let _ = app.emit(
         "run/updated",
         &runs::RunUpdatedEvent { run: finished, assets },
@@ -222,7 +237,9 @@ fn finish_failed(app: &AppHandle, db_path: &PathBuf, run: &RunRecord, error: gat
     finished.status = "failed".to_string();
     finished.error = Some(error);
     finished.finished_at = Some(chrono::Utc::now().to_rfc3339());
-    let _ = runs::save_run_at(db_path, &finished);
+    if let Err(error) = runs::save_run_at(db_path, &finished) {
+        eprintln!("[jobs] 保存失败状态失败 (run={}): {error}", finished.id);
+    }
     let _ = app.emit(
         "run/updated",
         &runs::RunUpdatedEvent { run: finished, assets: Vec::new() },
@@ -233,20 +250,22 @@ fn finish_cancelled(app: &AppHandle, db_path: &PathBuf, run: &RunRecord) {
     let mut finished = run.clone();
     finished.status = "cancelled".to_string();
     finished.finished_at = Some(chrono::Utc::now().to_rfc3339());
-    let _ = runs::save_run_at(db_path, &finished);
+    if let Err(error) = runs::save_run_at(db_path, &finished) {
+        eprintln!("[jobs] 保存取消状态失败 (run={}): {error}", finished.id);
+    }
     let _ = app.emit(
         "run/updated",
         &runs::RunUpdatedEvent { run: finished, assets: Vec::new() },
     );
 }
 
-pub fn cancel(app: &AppHandle, state: &AppState, run_id: &str) {
-    if let Ok(run) = runs::mark_cancelled(state, run_id) {
-        let _ = app.emit(
-            "run/updated",
-            &runs::RunUpdatedEvent { run, assets: Vec::new() },
-        );
-    }
+pub fn cancel(app: &AppHandle, state: &AppState, run_id: &str) -> Result<(), String> {
+    let run = runs::mark_cancelled(state, run_id)?;
+    let _ = app.emit(
+        "run/updated",
+        &runs::RunUpdatedEvent { run, assets: Vec::new() },
+    );
+    Ok(())
 }
 
 /// 启动时恢复未完成的远端任务：已有远端 task_id 的续轮询，没拿到 task_id 的判定为提交中断。

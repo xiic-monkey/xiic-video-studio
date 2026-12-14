@@ -116,6 +116,24 @@ pub async fn poll(
     let value = read_json(response, LABEL).await?;
 
     let raw_status = first_string(&value, &["status", "task_status"]).unwrap_or_default();
+    // MediaKit 查询失败也可能是 HTTP 200 且 success=false；不看这一层会一直轮询到超时。
+    if value.get("success").and_then(Value::as_bool) == Some(false) {
+        let message = first_string(&value, &["error.message", "message", "error"])
+            .unwrap_or_else(|| "画质增强任务失败".to_string());
+        return Ok(JobStatus {
+            status: "failed".to_string(),
+            progress: None,
+            outputs: Vec::new(),
+            raw_status: Some(if raw_status.is_empty() {
+                "failed".to_string()
+            } else {
+                raw_status
+            }),
+            error: Some(
+                AppError::new("TASK_FAILED", message, false).with_raw(value.to_string()),
+            ),
+        });
+    }
     let normalized = raw_status.to_ascii_lowercase();
     match normalized.as_str() {
         "completed" | "succeeded" | "success" => {
@@ -486,5 +504,25 @@ mod tests {
         cancel(&reqwest::Client::new(), &runtime(&server.uri()), &model(), "task-1")
             .await
             .expect("cancel");
+    }
+
+    #[tokio::test]
+    async fn poll_maps_success_false_to_failure() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/tasks/task-1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "success": false,
+                "error": { "message": "任务不存在" }
+            })))
+            .mount(&server)
+            .await;
+        let status = poll(&reqwest::Client::new(), &runtime(&server.uri()), &model(), "task-1")
+            .await
+            .expect("poll");
+        assert_eq!(status.status, "failed");
+        let error = status.error.expect("error");
+        assert_eq!(error.code, "TASK_FAILED");
+        assert_eq!(error.message, "任务不存在");
     }
 }

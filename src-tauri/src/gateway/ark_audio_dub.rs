@@ -88,10 +88,11 @@ pub async fn execute(
     // 还是限流，归成参数错会直接掐掉换 Key 的机会（should_fallback 不放行
     // PARAM_INVALID）；归成 PROVIDER_BAD_RESPONSE 则会按顺序换一家 / 换 Key
     // 再试一次，最后仍失败时用户看到的还是上游原话。
-    if let Some(error) = value.get("error") {
+    if let Some(error) = value.get("error").filter(|error| !error.is_null()) {
         let message = error
             .get("message")
             .and_then(Value::as_str)
+            .or_else(|| error.as_str())
             .filter(|text| !text.is_empty())
             .unwrap_or("视频翻配请求失败")
             .to_string();
@@ -318,5 +319,28 @@ mod tests {
         assert_eq!(error.message, "视频时长超出范围");
         // 这类响应无法分类，不能掐掉换 Key 的机会。
         assert!(super::super::should_fallback(&error));
+    }
+
+    /// `"error": null` 是正常响应字段，不能被误判成失败。
+    #[tokio::test]
+    async fn null_error_field_is_not_a_failure() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v3/contents/generations"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "cg-2026-xxxx",
+                "error": null,
+                "content": { "video_url": "https://cdn.example.com/dubbed.mp4" }
+            })))
+            .mount(&server)
+            .await;
+        let result = execute(&reqwest::Client::new(), &runtime(&server.uri()), &request())
+            .await
+            .expect("error 为 null 应当按成功处理");
+        assert_eq!(result.status, "succeeded");
+        assert_eq!(
+            result.outputs[0].url.as_deref(),
+            Some("https://cdn.example.com/dubbed.mp4")
+        );
     }
 }

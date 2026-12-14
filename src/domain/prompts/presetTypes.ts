@@ -48,14 +48,61 @@ export interface SlotPreset {
 }
 
 /**
+ * 题材族：判断「节点题材」与「项目风格」是不是同一个大类的依据。
+ *
+ * 题材之间不是两两不兼容的 —— 民国和八十年代港风放一起不打架，
+ * 西方奇幻和赛博朋克放一起才叫打架。所以按大类分组，
+ * 同一个大类的题材互相不提示冲突，跨大类才提示。
+ *
+ * 这份清单也是节点题材预设的 group 用的那套词，
+ * 两边用同一套词，比较才有意义。
+ */
+export const GENRE_FAMILIES = [
+  '奇幻神话',
+  '仙侠武侠',
+  '科幻',
+  '末世灾难',
+  '古装历史',
+  '都市现实',
+  '悬疑恐怖',
+  '动画二次元',
+  '写实生活',
+] as const;
+
+export type GenreFamily = (typeof GENRE_FAMILIES)[number];
+
+/**
+ * 画面族：判断「节点画面风格」与「项目画风」是不是一路的依据。
+ *
+ * 与题材族不同，画面族里有一部分是「制作方式」而不是「画什么」：
+ * 写实与动画能跟任何画风搭（赛博朋克动画、水墨动画都是常见组合），
+ * 这两个是中性族，跟它们不冲突。
+ * 其余（国风 / 奇幻 / 科幻 / 恐怖 / 插画）是画风本身，两两之间才算冲突。
+ *
+ * 词表与节点画面风格预设的 group 用同一套词。
+ */
+export const VISUAL_FAMILIES = ['写实', '动画', '国风', '奇幻', '科幻', '恐怖', '插画'] as const;
+
+/** 中性族：制作方式，跟任何画风都不冲突。 */
+export const NEUTRAL_VISUAL_FAMILIES = ['写实', '动画'] as const;
+
+export type VisualFamily = (typeof VISUAL_FAMILIES)[number];
+
+/**
  * 项目级风格包。
  *
  * guide 的字段与 StyleGuide 一一对应：选中即整体覆盖项目的风格设置。
+ *
+ * family 是这个包所属的题材族（见 GENRE_FAMILIES），
+ * 用来判断节点选的题材跟它是不是一路。
  */
 export interface StylePack {
   id: string;
   label: string;
   group: string;
+  family: GenreFamily;
+  /** 这个包的画风属于哪一族（见 VISUAL_FAMILIES）。 */
+  visualFamily: VisualFamily;
   line: string;
   guide: {
     genre: string;

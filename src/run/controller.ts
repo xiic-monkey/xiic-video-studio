@@ -120,6 +120,25 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * 批量运行队列。
+ *
+ * requestRun 每次只准备一个节点并等待用户确认；批量要接着跑，
+ * 就必须在确认完成后再从队列里取下一个，而不是在 for 循环里一次问完。
+ */
+let batchQueue: string[] = [];
+
+async function drainBatch(get: () => RunControllerState): Promise<void> {
+  while (batchQueue.length) {
+    if (get().pending) return;
+    const nodeId = batchQueue.shift();
+    if (!nodeId) return;
+    await get().requestRun(nodeId);
+    // 已经准备的这次要等用户确认：停在 pending，确认后由 confirmRun 再续上。
+    if (get().pending) return;
+  }
+}
+
 export const useRunController = create<RunControllerState>((set, get) => ({
   busy: {},
 
@@ -191,16 +210,14 @@ export const useRunController = create<RunControllerState>((set, get) => ({
 
   async requestRunBatch(nodeIds) {
     // 批量运行必须逐个走确认流程：一次性全部预检会同时弹出多个确认框，
-    // 费用也说不清。这里串行执行，用户确认一个、跑一个。
-    for (const nodeId of nodeIds) {
-      if (get().pending) {
-        notify('还有运行待确认，已停止批量运行');
-        return;
-      }
-      await get().requestRun(nodeId);
-      // requestRun 会设置 pending（等待确认）。这里不代用户确认，
-      // 下一轮循环会因 pending 存在而停下。
+    // 费用也说不清。这里排成队列，用户确认一个、跑一个，确认后自动续下一个。
+    if (!nodeIds.length) return;
+    if (get().pending) {
+      notify('还有运行待确认，已停止批量运行');
+      return;
     }
+    batchQueue = [...nodeIds];
+    await drainBatch(get);
   },
 
   async confirmRun() {
@@ -209,6 +226,7 @@ export const useRunController = create<RunControllerState>((set, get) => ({
     const currentBoardId = useBoardStore.getState().board?.id;
     if (currentBoardId !== pending.boardId) {
       // 画板已经切换：丢弃这次待确认的运行，不要用旧画板的请求发起运行。
+      batchQueue = [];
       set({ pending: undefined });
       notify('画布已切换，本次运行已取消');
       return;
@@ -222,9 +240,12 @@ export const useRunController = create<RunControllerState>((set, get) => ({
     } finally {
       set((state) => ({ busy: { ...state.busy, [pending.nodeId]: false } }));
     }
+    // 确认完这一条，继续准备队列里的下一条（没有队列时是空操作）。
+    await drainBatch(get);
   },
 
   dismissRun() {
+    batchQueue = [];
     set({ pending: undefined });
   },
 

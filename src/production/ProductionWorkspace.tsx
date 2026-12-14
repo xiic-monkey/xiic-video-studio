@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, BookOpen, Layers3, ListTree, RefreshCw, Trash2, UserRound } from 'lucide-react';
 import { applyProductionChange, importScriptDocument, listAssets, listProductionEntityPage, listRuns, pickScriptFile, type ProductionEntity } from '../services/tauri';
 import { buildEpisodeAssembly } from '../domain/production/assembly';
@@ -20,12 +20,25 @@ export function ProductionWorkspace({ projectId, boardId }: { projectId?: string
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  async function refresh() {
+  // 刷新带请求令牌：快速切项目或并发刷新时只接受最新一次响应，旧响应直接丢弃。
+  const refreshToken = useRef(0);
+  const refresh = useCallback(async () => {
     if (!projectId) return;
-    try { setEntities(await listProductionEntityPage(projectId)); setError(''); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
-  }
-  useEffect(() => { void refresh(); }, [projectId]);
+    const token = ++refreshToken.current;
+    try {
+      const next = await listProductionEntityPage(projectId);
+      if (refreshToken.current !== token) return;
+      setEntities(next);
+      setError('');
+    } catch (reason) {
+      if (refreshToken.current !== token) return;
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }, [projectId]);
+  useEffect(() => {
+    void refresh();
+    return () => { refreshToken.current += 1; };
+  }, [refresh]);
 
   const scripts = useMemo(() => entities.filter((entity) => entity.kind === 'script'), [entities]);
   const subjects = useMemo(() => entities.filter((entity) => entity.kind === 'subject'), [entities]);

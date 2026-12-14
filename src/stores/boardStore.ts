@@ -8,11 +8,65 @@ import { pushToast } from '../ui/toast';
 const HISTORY_LIMIT = 60;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let gestureSnapshot: BoardDoc | null = null;
+/**
+ * 在途保存。
+ *
+ * 切换画布前必须等它结束：否则旧画布的响应会落到新画布上，
+ * 把关掉的那块画布的修订号写进当前画布，下一次保存必然撞修订冲突。
+ */
+let saveInFlight: Promise<void> | null = null;
 
 function scheduleSave(get: () => BoardState): void {
   if (typeof window === 'undefined') return;
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => { void get().flush(); }, 700);
+}
+
+/** 落一次库。调用方负责保证同一时间只有一次保存（见 `saveInFlight`）。 */
+function runSave(snapshot: BoardDoc): Promise<void> {
+  useBoardStore.setState({ saving: true, saveError: undefined });
+  const task = (async () => {
+    try {
+      // 条件用 store 里单独记的修订号，不用文档里的那份：
+      // 文档里的 revision 可能来自撤销快照，会比服务端旧。
+      const result = await saveBoard(snapshot, useBoardStore.getState().revision ?? null);
+      const state = useBoardStore.getState();
+      const stillCurrent = state.board === snapshot;
+      const current = state.board;
+      const sameBoard = current !== null && current.id === snapshot.id;
+      // revision 属于服务端那一行，不属于这次快照：即使保存期间又发生了编辑，
+      // 也必须把后端返回的新修订号写回当前画布，否则下一次保存必然撞修订冲突。
+      // 但画布已经切换时不能写：那是另一块画布的修订号。
+      useBoardStore.setState({
+        board: current && current.id === snapshot.id && result.revision
+          ? { ...current, revision: result.revision }
+          : current,
+        revision: sameBoard ? (result.revision ?? state.revision) : state.revision,
+        saving: false,
+        dirty: stillCurrent ? false : state.dirty,
+        lastSavedAt: new Date().toISOString(),
+      });
+      if (!stillCurrent && useBoardStore.getState().board === snapshot) {
+        scheduleSave(useBoardStore.getState);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      useBoardStore.setState({ saving: false, saveError: message });
+      // 失败详情走右下角悬浮提示：顶栏只留「有未保存改动」这种状态，
+      // 错误原文常驻在顶栏既占位置又抢注意力。
+      pushToast({
+        title: '保存失败',
+        detail: describeSaveError(message, '画布', '点「重试保存」可以重新落库。'),
+        tone: 'error',
+        action: { label: '重试保存', onClick: () => { void useBoardStore.getState().retrySave(); } },
+      });
+    }
+  })();
+  const tracked = task.finally(() => {
+    if (saveInFlight === tracked) saveInFlight = null;
+  });
+  saveInFlight = tracked;
+  return tracked;
 }
 
 function pushPast(past: BoardDoc[], snapshot: BoardDoc): BoardDoc[] {
@@ -50,6 +104,8 @@ interface BoardState {
   select(nodeId?: string): void;
   selectMany(nodeIds: string[]): void;
   notify(message?: string, tone?: 'error' | 'success'): void;
+  /** 清空画布状态：切到没有画布的项目、或最后一块画布被删掉时用。 */
+  reset(): void;
   flush(): Promise<void>;
   /** 保存失败后重试：把 dirty 复位并重新走一次落库。 */
   retrySave(): Promise<void>;
@@ -171,40 +227,38 @@ export const useBoardStore = create<BoardState>((set, get) => ({
     set({ notice: message, noticeTone: message ? tone : undefined });
   },
 
+  reset() {
+    if (saveTimer) clearTimeout(saveTimer);
+    gestureSnapshot = null;
+    set({
+      board: null,
+      revision: undefined,
+      past: [],
+      future: [],
+      selectedNodeId: undefined,
+      selectedNodeIds: [],
+      dirty: false,
+      saving: false,
+      saveError: undefined,
+      lastSavedAt: undefined,
+      notice: undefined,
+      noticeTone: undefined,
+    });
+  },
+
   async flush() {
+    // 等在途保存结束。切换画布时如果不等，旧画布的响应会晚于新画布加载，
+    // revision 与 dirty 都会被写到错误的画布上。
+    while (saveInFlight) {
+      try {
+        await saveInFlight;
+      } catch {
+        // 保存内部已经写好了 saveError，这里只负责等它结束。
+      }
+    }
     const snapshot = get().board;
     if (!snapshot || !get().dirty || get().saving) return;
-    set({ saving: true, saveError: undefined });
-    try {
-      // 条件用 store 里单独记的修订号，不用文档里的那份：
-      // 文档里的 revision 可能来自撤销快照，会比服务端旧。
-      const result = await saveBoard(snapshot, get().revision ?? null);
-      const stillCurrent = get().board === snapshot;
-      const current = get().board;
-      // revision 属于服务端那一行，不属于这次快照：即使保存期间又发生了编辑，
-      // 也必须把后端返回的新修订号写回，否则本地永远拿着旧修订号，
-      // 下一次保存必然撞上 PRODUCTION_REVISION_CONFLICT 且无法自愈。
-      const sameBoard = current && current.id === snapshot.id;
-      set({
-        board: sameBoard && result.revision ? { ...current, revision: result.revision } : current,
-        revision: result.revision ?? get().revision,
-        saving: false,
-        dirty: stillCurrent ? false : get().dirty,
-        lastSavedAt: new Date().toISOString(),
-      });
-      if (!stillCurrent) scheduleSave(get);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      set({ saving: false, saveError: message });
-      // 失败详情走右下角悬浮提示：顶栏只留「有未保存改动」这种状态，
-      // 错误原文常驻在顶栏既占位置又抢注意力。
-      pushToast({
-        title: '保存失败',
-        detail: describeSaveError(message, '画布', '点「重试保存」可以重新落库。'),
-        tone: 'error',
-        action: { label: '重试保存', onClick: () => { void useBoardStore.getState().retrySave(); } },
-      });
-    }
+    await runSave(snapshot);
   },
 
   async retrySave() {

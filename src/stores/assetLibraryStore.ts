@@ -7,6 +7,8 @@ interface AssetLibraryState {
   focusAssetId?: string;
   /** 打开抽屉，可选地定位到某一条素材。 */
   show(focusAssetId?: string): void;
+  /** 清除一次性定位目标：应用过一次后调用，避免资产列表更新时重复重置选中与筛选。 */
+  clearFocus(): void;
   close(): void;
 }
 
@@ -21,6 +23,9 @@ export const useAssetLibraryStore = create<AssetLibraryState>((set) => ({
   focusAssetId: undefined,
   show(focusAssetId) {
     set({ open: true, focusAssetId });
+  },
+  clearFocus() {
+    set({ focusAssetId: undefined });
   },
   close() {
     set({ open: false, focusAssetId: undefined });

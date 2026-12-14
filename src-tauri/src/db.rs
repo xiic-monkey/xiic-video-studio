@@ -61,6 +61,18 @@ CREATE TABLE IF NOT EXISTS provider_secrets (
 );
 "#;
 
+/// 用户自建的提示词模板。
+///
+/// 同样不走 `SCHEMA_VERSION` 迁移：迁移不匹配时会清库，
+/// 用户攒下来的模板不该被一次升级抹掉。
+/// 这张表用独立的 `CREATE TABLE IF NOT EXISTS` 建，旧库打开时补上。
+const PROMPT_TEMPLATES_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS prompt_templates (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, body TEXT NOT NULL,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+"#;
+
 pub fn open(path: &Path) -> Result<Connection, String> {
     let mut connection = Connection::open(path).map_err(|error| error.to_string())?;
     connection
@@ -73,6 +85,10 @@ pub fn open(path: &Path) -> Result<Connection, String> {
     // 密钥表独立于版本迁移：migrate() 会清库，不能把新表挂在版本号上。
     connection
         .execute_batch(SECRETS_SCHEMA)
+        .map_err(|error| error.to_string())?;
+    // 提示词模板同理：用户自己攒的东西不能被版本迁移清掉。
+    connection
+        .execute_batch(PROMPT_TEMPLATES_SCHEMA)
         .map_err(|error| error.to_string())?;
     // 库里有 API Key 明文：只有当前用户能读。
     // WAL 模式的附属文件（-wal / -shm）同样要收紧，否则密钥会从旁路文件泄露。
@@ -145,6 +161,11 @@ fn migrate(connection: &mut Connection) -> Result<(), String> {
         rows
     };
     for table in tables {
+        // 密钥表与提示词模板表独立于版本迁移，清库时保留：
+        // 前者丢了等于清空用户的 API Key，后者丢了是用户自己攒的模板。
+        if table == "provider_secrets" || table == "prompt_templates" {
+            continue;
+        }
         let quoted = table.replace('"', "\"\"");
         transaction
             .execute_batch(&format!("DROP TABLE \"{quoted}\";"))
@@ -259,5 +280,59 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    /// 版本迁移会清空旧表重建，但供应商密钥表必须保留。
+    #[test]
+    fn migration_keeps_provider_secrets() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("frameforge.sqlite3");
+        let old = v1_fixture(&path);
+        old.execute_batch(SECRETS_SCHEMA).unwrap();
+        old.execute(
+            "INSERT INTO provider_secrets (key_ref, secret, updated_at) VALUES ('provider/a/key/default','sk-keep-me','2026-01-01')",
+            [],
+        )
+        .unwrap();
+        drop(old);
+
+        let migrated = open(&path).unwrap();
+        let secret: String = migrated
+            .query_row(
+                "SELECT secret FROM provider_secrets WHERE key_ref='provider/a/key/default'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(secret, "sk-keep-me");
+        assert_eq!(
+            migrated
+                .query_row("SELECT COUNT(*) FROM studio_projects", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0,
+            "其它旧表仍按原行为清空重建"
+        );
+    }
+
+    /// 版本迁移也不能把用户自建的提示词模板清掉。
+    #[test]
+    fn migration_keeps_prompt_templates() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("frameforge.sqlite3");
+        let old = v1_fixture(&path);
+        old.execute_batch(PROMPT_TEMPLATES_SCHEMA).unwrap();
+        old.execute(
+            "INSERT INTO prompt_templates (id, name, body, created_at, updated_at) VALUES ('t1','雨夜','雨夜街道','2026-01-01','2026-01-01')",
+            [],
+        )
+        .unwrap();
+        drop(old);
+
+        let migrated = open(&path).unwrap();
+        let body: String = migrated
+            .query_row("SELECT body FROM prompt_templates WHERE id='t1'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(body, "雨夜街道");
     }
 }

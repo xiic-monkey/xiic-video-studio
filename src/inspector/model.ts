@@ -1,6 +1,7 @@
 import { compilePrompt } from '../domain/prompts/compile';
 import { composeParts, compileParts, composedNegative } from '../domain/prompts/compose';
 import { instructionFor } from '../domain/nodes/templates';
+import { inlineUpstreamNegative } from '../domain/graph/upstreamNegative';
 import { effectiveCapability } from '../domain/providers/routing';
 import { isProviderConnected } from '../domain/providers/providerCatalog';
 import type { BoardDoc, BoardNode, PromptSnapshot, ProviderProfile, StyleGuide } from '../domain/types';
@@ -29,7 +30,19 @@ export function promptPreview(
     styleGuide,
     capability,
   });
-  return compileParts(parts, { variables: {}, styleGuide, lockedText, negative: composedNegative(node, styleGuide) });
+  // 上游负向端口：内联的那部分同步可取，一并算进来，
+  // 免得预览里的负向比实际发出去的少一截。
+  const upstream = doc ? inlineUpstreamNegative(doc, node.id) : [];
+  return compileParts(
+    parts,
+    {
+      variables: {},
+      styleGuide,
+      lockedText,
+      negative: composedNegative(node, styleGuide, upstream),
+    },
+    node,
+  );
 }
 
 const CAPABILITY_LABEL: Record<string, string> = {
