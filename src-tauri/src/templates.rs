@@ -1,4 +1,4 @@
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 /// 用户自建的提示词模板。
@@ -58,19 +58,49 @@ pub fn save(connection: &Connection, template: &Value, now: &str) -> Result<(), 
         .filter(|value| !value.is_empty())
         .ok_or("模板内容为空")?
         .to_string();
-    // created_at 保留原来的：覆盖保存不该把创建时间也抹成现在。
-    let created_at = connection
+    // 同名唯一：不同 id 但名字已存在时，覆盖到已有那条上，避免攒出同名重复记录。
+    // 但正在编辑的那条改名撞上别人时直接报错，不静默吞掉另一条或改错对象。
+    let duplicate: Option<(String, String)> = connection
         .query_row(
-            "SELECT created_at FROM prompt_templates WHERE id = ?1",
-            params![id],
-            |row| row.get::<_, String>(0),
+            "SELECT id, created_at FROM prompt_templates WHERE name = ?1 AND id <> ?2 LIMIT 1",
+            params![name, id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
         )
-        .unwrap_or_else(|_| now.to_string());
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let (target_id, created_at) = match duplicate {
+        Some((existing_id, existing_created_at)) => {
+            let id_exists: bool = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM prompt_templates WHERE id = ?1)",
+                    params![id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(|error| error.to_string())?
+                != 0;
+            if id_exists {
+                return Err("模板名已存在".to_string());
+            }
+            (existing_id, existing_created_at)
+        }
+        None => {
+            // created_at 保留原来的：覆盖保存不该把创建时间也抹成现在。
+            let existing_created_at = connection
+                .query_row(
+                    "SELECT created_at FROM prompt_templates WHERE id = ?1",
+                    params![id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(|error| error.to_string())?;
+            (id, existing_created_at.unwrap_or_else(|| now.to_string()))
+        }
+    };
     connection
         .execute(
             "INSERT INTO prompt_templates (id, name, body, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(id) DO UPDATE SET name = excluded.name, body = excluded.body, updated_at = excluded.updated_at",
-            params![id, name, body, created_at, now],
+            params![target_id, name, body, created_at, now],
         )
         .map_err(|error| error.to_string())?;
     Ok(())
@@ -141,6 +171,54 @@ mod tests {
         assert_eq!(items[0]["name"], "新名");
         assert_eq!(items[0]["createdAt"], "2026-01-01T00:00:00Z");
         assert_eq!(items[0]["updatedAt"], "2026-02-02T00:00:00Z");
+    }
+
+    #[test]
+    fn duplicate_name_with_new_id_overwrites_existing_row() {
+        let connection = connection();
+        save(
+            &connection,
+            &json!({ "id": "t1", "name": "雨夜", "body": "旧正文" }),
+            "2026-01-01T00:00:00Z",
+        )
+        .expect("保存");
+        save(
+            &connection,
+            &json!({ "id": "t2", "name": "雨夜", "body": "新正文" }),
+            "2026-02-02T00:00:00Z",
+        )
+        .expect("同名合并保存");
+        let items = list(&connection).expect("列出");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], "t1");
+        assert_eq!(items[0]["body"], "新正文");
+        assert_eq!(items[0]["createdAt"], "2026-01-01T00:00:00Z");
+        assert_eq!(items[0]["updatedAt"], "2026-02-02T00:00:00Z");
+    }
+
+    #[test]
+    fn renaming_into_existing_name_is_rejected() {
+        let connection = connection();
+        save(
+            &connection,
+            &json!({ "id": "t1", "name": "雨夜", "body": "正文一" }),
+            "2026-01-01T00:00:00Z",
+        )
+        .expect("保存");
+        save(
+            &connection,
+            &json!({ "id": "t2", "name": "晴天", "body": "正文二" }),
+            "2026-01-01T00:00:00Z",
+        )
+        .expect("保存");
+        let error = save(
+            &connection,
+            &json!({ "id": "t2", "name": "雨夜", "body": "改正文" }),
+            "2026-02-02T00:00:00Z",
+        )
+        .unwrap_err();
+        assert!(error.contains("模板名已存在"));
+        assert_eq!(list(&connection).expect("列出").len(), 2);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use super::{
-    api_url, map_reqwest, prompt_with_negative, read_json, AdapterResult, AppError, AssetPayload,
-    CapabilityRequest, ProviderRuntime,
+    api_url, map_reqwest, prompt_with_negative, read_json, upstream_error_message, AdapterResult,
+    AppError, AssetPayload, CapabilityRequest, ProviderRuntime,
 };
 use serde_json::{json, Value};
 
@@ -53,7 +53,7 @@ pub async fn execute(
             "Responses 请求失败"
         };
         let message = upstream_error
-            .and_then(error_message)
+            .and_then(upstream_error_message)
             .unwrap_or_else(|| fallback.to_string());
         return Err(AppError::new("PROVIDER_BAD_RESPONSE", message, false).with_raw(value.to_string()));
     }
@@ -72,7 +72,8 @@ pub async fn execute(
     }
     if let Some(error) = upstream_error {
         // 有些兼容实现不带 status，只在 error 字段里报错。
-        let message = error_message(error).unwrap_or_else(|| "Responses 请求失败".to_string());
+        let message =
+            upstream_error_message(error).unwrap_or_else(|| "Responses 请求失败".to_string());
         return Err(AppError::new("PROVIDER_BAD_RESPONSE", message, false).with_raw(value.to_string()));
     }
     let text = extract_text(&value).ok_or_else(|| {
@@ -90,20 +91,6 @@ pub async fn execute(
         task_id: None,
         raw: Some(value),
     })
-}
-
-fn error_message(error: &Value) -> Option<String> {
-    if let Some(text) = error.get("message").and_then(Value::as_str) {
-        let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
-        }
-    }
-    error
-        .as_str()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_string)
 }
 
 /// 取正文：优先顶层 `output_text`，否则遍历 `output[].content[]` 里的 `output_text`。

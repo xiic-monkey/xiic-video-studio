@@ -65,18 +65,6 @@ pub struct TransportRef {
     pub expires_at: Option<String>,
 }
 
-fn allows_data_url(allowed: &[String]) -> bool {
-    allowed.iter().any(|item| item == "dataUrl")
-}
-
-fn allows_public_url(allowed: &[String]) -> bool {
-    allowed.iter().any(|item| item == "publicUrl" || item == "upload")
-}
-
-fn can_prepare_input(allowed: &[String], host: &AssetHostConfig) -> bool {
-    allows_data_url(allowed) || (allows_public_url(allowed) && host.s3_ready())
-}
-
 fn public_url_required() -> AppError {
     AppError::new(
         "CAP_PUBLIC_URL_REQUIRED",
@@ -93,7 +81,11 @@ pub async fn prepare_input(
 ) -> Result<TransportRef, AppError> {
     // 先判断传输能力：既不能走 dataUrl 又没有可用的 S3 时直接报错，
     // 不把整份资产读进内存（大视频可能几百 MB）。
-    if !can_prepare_input(allowed, host) {
+    let allows_data = allowed.iter().any(|item| item == "dataUrl");
+    let allows_public = allowed
+        .iter()
+        .any(|item| item == "publicUrl" || item == "upload");
+    if !allows_data && !(allows_public && host.s3_ready()) {
         return Err(public_url_required());
     }
     let path = assets::absolute_path(root, &asset.path)
@@ -112,8 +104,10 @@ pub async fn prepare_bytes(
     allowed: &[String],
     host: &AssetHostConfig,
 ) -> Result<TransportRef, AppError> {
-    let allows_data = allows_data_url(allowed);
-    let allows_public = allows_public_url(allowed);
+    let allows_data = allowed.iter().any(|item| item == "dataUrl");
+    let allows_public = allowed
+        .iter()
+        .any(|item| item == "publicUrl" || item == "upload");
     if allows_data && (host.strategy != "s3" || !host.s3_ready()) {
         return Ok(data_url(mime, bytes));
     }

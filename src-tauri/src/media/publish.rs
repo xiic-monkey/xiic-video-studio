@@ -43,23 +43,19 @@ fn publish_with_link(
         match link(&temporary, target) {
             Ok(()) => {}
             Err(error) if is_cross_device_or_unsupported(&error) => {
-                // 不能用 rename：它会覆盖预检后新出现的同名文件。用 create_new 原子占名再复制内容。
-                let mut destination = match OpenOptions::new().write(true).create_new(true).open(target) {
+                // 不能直接 rename 未占名的临时文件：它会覆盖预检后新出现的同名文件。
+                // 先用 create_new 原子占名，再用同目录 rename 原子替换自己占的空文件：
+                // 内容要么完整出现、要么不存在，不会以 0 字节或半截文件留在目标路径上
+                // （rename 不依赖硬链接，exFAT / FAT32 等卷同样支持）。
+                let placeholder = match OpenOptions::new().write(true).create_new(true).open(target) {
                     Ok(file) => file,
                     Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                         return Err(PublishError::TargetConflict);
                     }
                     Err(error) => return Err(PublishError::Failed(error.to_string())),
                 };
-                let copied = (|| -> std::io::Result<()> {
-                    let mut source = fs::File::open(&temporary)?;
-                    std::io::copy(&mut source, &mut destination)?;
-                    destination.flush()?;
-                    destination.sync_all()?;
-                    Ok(())
-                })();
-                drop(destination);
-                if let Err(error) = copied {
+                drop(placeholder);
+                if let Err(error) = fs::rename(&temporary, target) {
                     let _ = fs::remove_file(target);
                     return Err(PublishError::Failed(error.to_string()));
                 }

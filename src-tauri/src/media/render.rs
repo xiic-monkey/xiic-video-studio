@@ -403,10 +403,7 @@ fn run_command(mut command: Command, cancel: &dyn Fn() -> bool) -> Result<(), Re
     }
 }
 
-/// 整理子进程诊断信息：非 UTF-8 用替换字符兜底、HOME 非空才脱敏、按字符边界截断。
-///
-/// 该函数运行在 `spawn_blocking` 中，任何 panic 都会让导出任务状态无法落库，
-/// 所以截断必须用 char_indices 找到不超过 1000 字节的合法边界。
+/// 整理子进程诊断信息：非 UTF-8 用替换字符兜底、HOME 非空才脱敏、超长只保留前 1000 个字符。
 fn format_diagnostic(raw: &[u8], home: Option<&str>) -> String {
     let mut diagnostic = String::from_utf8_lossy(raw).into_owned();
     if let Some(home) = home {
@@ -414,22 +411,7 @@ fn format_diagnostic(raw: &[u8], home: Option<&str>) -> String {
             diagnostic = diagnostic.replace(home, "<local-path>");
         }
     }
-    truncate_on_char_boundary(&diagnostic, 1000)
-}
-
-fn truncate_on_char_boundary(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_string();
-    }
-    let mut end = 0;
-    for (index, character) in text.char_indices() {
-        let next = index + character.len_utf8();
-        if next > max_bytes {
-            break;
-        }
-        end = next;
-    }
-    text[..end].to_string()
+    diagnostic.chars().take(1000).collect()
 }
 
 #[cfg(test)]
@@ -605,10 +587,9 @@ mod tests {
 
         assert_eq!(format_diagnostic(b"/Users/me/out.mp4", Some("/Users/me")), "<local-path>/out.mp4");
 
-        let long = "错".repeat(500);
-        let truncated = truncate_on_char_boundary(&long, 1000);
-        assert!(truncated.len() <= 1000);
-        assert_eq!(truncated, "错".repeat(333));
-        assert_eq!(format_diagnostic(long.as_bytes(), None).len(), 999);
+        let long = "错".repeat(1500);
+        let truncated = format_diagnostic(long.as_bytes(), None);
+        assert_eq!(truncated.chars().count(), 1000);
+        assert_eq!(truncated, "错".repeat(1000));
     }
 }

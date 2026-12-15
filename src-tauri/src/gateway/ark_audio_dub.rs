@@ -89,13 +89,8 @@ pub async fn execute(
     // PARAM_INVALID）；归成 PROVIDER_BAD_RESPONSE 则会按顺序换一家 / 换 Key
     // 再试一次，最后仍失败时用户看到的还是上游原话。
     if let Some(error) = value.get("error").filter(|error| !error.is_null()) {
-        let message = error
-            .get("message")
-            .and_then(Value::as_str)
-            .or_else(|| error.as_str())
-            .filter(|text| !text.is_empty())
-            .unwrap_or("视频翻配请求失败")
-            .to_string();
+        let message = super::upstream_error_message(error)
+            .unwrap_or_else(|| "视频翻配请求失败".to_string());
         return Err(
             AppError::new("PROVIDER_BAD_RESPONSE", message, false).with_raw(value.to_string())
         );

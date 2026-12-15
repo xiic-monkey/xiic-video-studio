@@ -908,70 +908,12 @@ fn mime_guess(path: &Path) -> String {
     .to_string()
 }
 
-/// 与 `assets::store_bytes` 一致的 CAS 相对路径，用于在写入前判断文件是否已存在。
-fn cas_relative_path(bytes: &[u8], kind: &str, mime: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let id = hex::encode(Sha256::digest(bytes));
-    format!("assets/{}/{}.{}", &id[0..2], id, assets::extension_for(mime, kind))
-}
-
-/// 本次导入已落库的素材，后续落库失败时据此做补偿清理。
-struct ImportedAsset {
-    id: String,
-    path: String,
-    created_file: bool,
-    created_row: bool,
-}
-
-fn remove_created_file(data_dir: &Path, relative: &str, created_file: bool) {
-    if !created_file {
-        return;
-    }
-    if let Ok(absolute) = assets::absolute_path(data_dir, relative) {
-        let _ = std::fs::remove_file(absolute);
-    }
-}
-
-/// 补偿清理本次导入写入的素材关联、资产行与磁盘文件。
-///
-/// 资产按内容寻址，可能原本就属于其它项目：只删本次新建的资产行，
-/// 且只有资产行确实被删掉时才删本次新建的磁盘文件。
-fn cleanup_imported_assets(
-    connection: &rusqlite::Connection,
-    data_dir: &Path,
-    project_id: &str,
-    imported: &[ImportedAsset],
-) {
-    for asset in imported {
-        let _ = connection.execute(
-            "DELETE FROM project_assets WHERE project_id=?1 AND asset_id=?2",
-            rusqlite::params![project_id, asset.id],
-        );
-        let _ = connection.execute(
-            "DELETE FROM asset_origins WHERE project_id=?1 AND asset_id=?2",
-            rusqlite::params![project_id, asset.id],
-        );
-        if asset.created_row {
-            let deleted = connection
-                .execute(
-                    "DELETE FROM assets WHERE id=?1 AND NOT EXISTS (SELECT 1 FROM project_assets WHERE asset_id=?1)",
-                    [&asset.id],
-                )
-                .unwrap_or(0);
-            if deleted > 0 {
-                remove_created_file(data_dir, &asset.path, asset.created_file);
-            }
-        }
-    }
-}
-
 /// 导入主体：素材复制进 CAS，项目 / 画布 / 运行记录落库。
 ///
 /// 单个素材失败不会中断整个导入：失败原因写进 `warnings`，画布对应的节点保持为空。
 ///
-/// 落库原子性：资产逐个写入（`runs::save_asset` 自带事务，无法并入外层事务），
-/// 这里在内存中记录每个素材是否新建了文件/资产行；后续项目 / 画布 / 运行记录
-/// 任一步失败时做补偿清理，删除本次新建的资产行、关联与磁盘文件。
+/// 落库原子性：文件写入在事务外，资产行、成员关联、项目 / 画布与运行记录
+/// 放进同一个事务；事务失败回滚后只删本次导入新建的磁盘文件。
 pub async fn import_document(
     state: &AppState,
     document: &Value,
@@ -988,7 +930,8 @@ pub async fn import_document(
         db::open(&path).map_err(|message| AppError::new("STORAGE_DB_FAILED", message, false))?;
 
     let mut asset_ids: HashMap<String, String> = HashMap::new();
-    let mut imported_assets: Vec<ImportedAsset> = Vec::new();
+    let mut stored_assets: Vec<assets::AssetRef> = Vec::new();
+    let mut created_files: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut asset_count = 0usize;
 
@@ -1017,36 +960,18 @@ pub async fn import_document(
                     "legacy": { "source": raw }
                 });
                 let kind = guess_kind(&mime, raw);
-                let relative = cas_relative_path(&bytes, kind, &mime);
-                let created_file = !data_dir.join(&relative).exists();
-                let mut asset = assets::store_bytes(&data_dir, &bytes, kind, &mime, provenance)
-                    .map_err(|message| AppError::new("STORAGE_ASSET_FAILED", message, false))?;
+                let id = assets::content_id(&bytes);
+                let (mut asset, created) =
+                    assets::store_bytes_with_id(&data_dir, &id, &bytes, kind, &mime, provenance)
+                        .map_err(|message| {
+                            AppError::new("STORAGE_ASSET_FAILED", message, false)
+                        })?;
                 asset.provenance["legacy"]["sourceKind"] = json!(source.kind);
-                let existed_row = match connection.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM assets WHERE id=?1)",
-                    [&asset.id],
-                    |row| row.get::<_, i64>(0),
-                ) {
-                    Ok(exists) => exists != 0,
-                    Err(error) => {
-                        remove_created_file(&data_dir, &asset.path, created_file);
-                        return Err(storage_error(error.to_string()));
-                    }
-                };
-                if let Err(error) = runs::save_asset(state, &asset) {
-                    // 资产行原本就存在时文件可能被其它项目共用，不能删。
-                    if created_file && !existed_row {
-                        remove_created_file(&data_dir, &asset.path, true);
-                    }
-                    return Err(error);
+                if created {
+                    created_files.push(asset.path.clone());
                 }
-                imported_assets.push(ImportedAsset {
-                    id: asset.id.clone(),
-                    path: asset.path.clone(),
-                    created_file,
-                    created_row: !existed_row,
-                });
                 asset_ids.insert(raw.to_string(), asset.id.clone());
+                stored_assets.push(asset);
                 asset_count += 1;
             }
             Err(error) => warnings.push(format!("素材 {} 未能导入：{}", raw, error.message)),
@@ -1063,6 +988,9 @@ pub async fn import_document(
         let transaction = connection
             .unchecked_transaction()
             .map_err(|error| storage_error(error.to_string()))?;
+        for asset in &stored_assets {
+            runs::save_asset_in_transaction(&transaction, asset)?;
+        }
         transaction
             .execute(
                 "INSERT INTO studio_projects (id, name, payload, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)
@@ -1088,21 +1016,20 @@ pub async fn import_document(
                 ],
             )
             .map_err(|error| storage_error(error.to_string()))?;
+        for run in &imported_runs {
+            runs::write_run(&transaction, run).map_err(storage_error)?;
+        }
         transaction
             .commit()
             .map_err(|error| storage_error(error.to_string()))?;
-        // runs::save_run 自己开连接落库，无法加入上面的 transaction；
-        // 失败时由外层按 project_id 补偿删除本次写入的运行记录。
-        for run in &imported_runs {
-            runs::save_run(state, run).map_err(storage_error)?;
-        }
         Ok(())
     })();
     if let Err(error) = persist {
-        let _ = connection.execute("DELETE FROM runs WHERE project_id=?1", [&project_id]);
-        let _ = connection.execute("DELETE FROM boards WHERE project_id=?1", [&project_id]);
-        let _ = connection.execute("DELETE FROM studio_projects WHERE id=?1", [&project_id]);
-        cleanup_imported_assets(&connection, &data_dir, &project_id, &imported_assets);
+        for relative in &created_files {
+            if let Ok(absolute) = assets::absolute_path(&data_dir, relative) {
+                let _ = std::fs::remove_file(absolute);
+            }
+        }
         return Err(error);
     }
 

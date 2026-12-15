@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::ops::Range;
-use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use tauri::{AppHandle, Manager};
@@ -46,8 +45,6 @@ pub(crate) enum AccessError {
     AssetNotInProject,
     #[error("MEDIA_GRANT_EXPIRED")]
     Expired,
-    #[error("MEDIA_RANGE_INVALID")]
-    InvalidRange,
     #[error("MEDIA_RENDITION_MISSING")]
     MissingRendition,
     #[error("MEDIA_DB: {0}")]
@@ -61,20 +58,17 @@ pub(crate) struct AuthorizedMedia {
     pub(crate) bytes: u64,
 }
 
-/// 媒体服务端口。
+/// 媒体服务端口，由 setup 启动服务后交给 Tauri 托管。
 ///
 /// Tauri 自定义协议只能整块返回 `Vec<u8>`，大视频一次 Range 请求就会把整段读进内存；
 /// 这里改为本机回环 HTTP 服务：请求头逐字节解析，文件按 64KB 分块写出，
 /// 内存占用与文件大小无关。
-static MEDIA_PORT: AtomicU16 = AtomicU16::new(0);
+pub(crate) struct MediaPort(pub(crate) u16);
 
 const MAX_REQUEST_HEAD_BYTES: usize = 8 * 1024;
-const MAX_CONCURRENT_CONNECTIONS: usize = 32;
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 /// 启动本机回环媒体服务并返回端口；`authorize` 把 URL 里的 token 换成已授权文件。
-///
-/// 只监听 `127.0.0.1`，连接数与请求头大小都有上限，避免本机其它进程轻易耗尽资源。
 fn spawn_media_server<F>(authorize: F) -> Result<u16, String>
 where
     F: Fn(&str) -> Result<AuthorizedMedia, AccessError> + Send + Sync + 'static,
@@ -87,60 +81,28 @@ where
         .port();
     let expected_host = format!("127.0.0.1:{port}");
     let authorize = Arc::new(authorize);
-    let active = Arc::new(AtomicUsize::new(0));
     std::thread::Builder::new()
         .name("frameforge-media".into())
         .spawn(move || {
             for connection in listener.incoming() {
                 let Ok(stream) = connection else { continue };
-                if active.load(Ordering::SeqCst) >= MAX_CONCURRENT_CONNECTIONS {
-                    continue;
-                }
-                active.fetch_add(1, Ordering::SeqCst);
-                let guard = ActiveConnection(Arc::clone(&active));
                 let authorize = Arc::clone(&authorize);
                 let expected_host = expected_host.clone();
-                // spawn 失败时闭包连同 guard 一起被丢弃，计数自动还原。
                 let _ = std::thread::Builder::new()
                     .name("frameforge-media-conn".into())
-                    .spawn(move || {
-                        let _guard = guard;
-                        handle_connection(stream, &expected_host, &*authorize);
-                    });
+                    .spawn(move || handle_connection(stream, &expected_host, &*authorize));
             }
         })
         .map_err(|error| format!("MEDIA_SERVER_SPAWN: {error}"))?;
     Ok(port)
 }
 
-/// 供应用启动时调用：注册全局端口并绑定 `AppState` 授权。
+/// 供应用启动时调用：绑定 `AppState` 授权，端口由调用方交给 `MediaPort` 托管。
 pub(crate) fn start_media_server(app: AppHandle) -> Result<u16, String> {
-    let port = spawn_media_server(move |token| {
+    spawn_media_server(move |token| {
         let state = app.state::<AppState>();
-        authorize_grant(&state, None, token, None)
-    })?;
-    MEDIA_PORT.store(port, Ordering::SeqCst);
-    Ok(port)
-}
-
-struct ActiveConnection(Arc<AtomicUsize>);
-
-impl Drop for ActiveConnection {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-fn token_from(input: &str) -> &str {
-    input.rsplit('/').next().unwrap_or(input)
-}
-
-fn is_valid_token(token: &str) -> bool {
-    !token.is_empty()
-        && token.len() <= 128
-        && token
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+        authorize_grant(&state, token)
+    })
 }
 
 struct RequestHead {
@@ -187,7 +149,6 @@ fn parse_request_head(bytes: &[u8]) -> Option<RequestHead> {
 
 fn failure_status(error: AccessError) -> (u16, &'static str) {
     match error {
-        AccessError::InvalidRange => (416, "Range Not Satisfiable"),
         AccessError::AssetNotInProject | AccessError::Expired => (403, "Forbidden"),
         AccessError::MissingRendition => (404, "Not Found"),
         AccessError::Database(_) => (500, "Internal Server Error"),
@@ -214,11 +175,6 @@ where
 {
     let _ = stream.set_read_timeout(Some(StdDuration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(StdDuration::from_secs(60)));
-    if let Ok(peer) = stream.peer_addr() {
-        if !peer.ip().is_loopback() {
-            return;
-        }
-    }
     let mut head = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     let complete = loop {
@@ -230,7 +186,6 @@ where
                     break true;
                 }
                 if head.len() > MAX_REQUEST_HEAD_BYTES {
-                    let _ = send_status(&mut stream, 431, "Request Header Fields Too Large", &[]);
                     return;
                 }
             }
@@ -267,10 +222,6 @@ where
         let _ = send_status(&mut stream, 404, "Not Found", &[]);
         return;
     };
-    if !is_valid_token(token) {
-        let _ = send_status(&mut stream, 404, "Not Found", &[]);
-        return;
-    }
     let media = match authorize(token) {
         Ok(media) => media,
         Err(error) => {
@@ -281,7 +232,7 @@ where
     };
     let range_header = request.header("range");
     let range = match range_header {
-        Some(value) => match parse_byte_range(value, Some(media.bytes)) {
+        Some(value) => match parse_byte_range(value, media.bytes) {
             Some(range) => range,
             None => {
                 let _ = send_status(
@@ -355,13 +306,12 @@ where
     }
 }
 
-fn parse_byte_range(value: &str, length: Option<u64>) -> Option<Range<u64>> {
+fn parse_byte_range(value: &str, length: u64) -> Option<Range<u64>> {
     let range = value.strip_prefix("bytes=")?;
     if range.contains(',') {
         return None;
     }
     let (start, end) = range.split_once('-')?;
-    let length = length?;
     let (start, end) = if start.is_empty() {
         let suffix: u64 = end.parse().ok()?;
         if suffix == 0 {
@@ -386,6 +336,7 @@ pub(crate) fn open_project_media(
     project_id: &str,
     asset_id: &str,
     rendition: Rendition,
+    port: u16,
 ) -> Result<MediaGrant, AccessError> {
     let path = state
         .db_path
@@ -414,38 +365,33 @@ pub(crate) fn open_project_media(
         )
         .map_err(|error| AccessError::Database(error.to_string()))?;
     connection.execute("INSERT INTO media_grants (token,window_label,project_id,asset_id,rendition,expires_at,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)", rusqlite::params![token, window_label, project_id, asset_id, rendition.as_str(), expires.to_rfc3339(), Utc::now().to_rfc3339()]).map_err(|error| AccessError::Database(error.to_string()))?;
-    // 端口由 start_media_server 在启动时写入；未启动（例如单元测试）时为 0，
-    // 前端/测试只从 URL 末尾取 token，不影响授权逻辑。
-    let port = MEDIA_PORT.load(Ordering::SeqCst);
     Ok(MediaGrant {
         url: format!("http://127.0.0.1:{port}/{token}"),
         expires_at: expires.to_rfc3339(),
     })
 }
 
-/// 校验媒体 grant。
+/// 校验媒体 grant：token 存在、未过期，且项目仍关联该素材。
 ///
-/// `window_label` 为 `Some` 时要求与申请 grant 的窗口一致；回环 HTTP 请求无法识别发起窗口，
-/// 由 `start_media_server` 传 `None`，此时仅凭不可猜测的 token 能力校验（应用只有一个窗口）。
+/// 归属校验靠 `require_project_asset`，token 本身是不可猜测的 uuid 能力凭证。
 pub(crate) fn authorize_grant(
     state: &AppState,
-    window_label: Option<&str>,
     token: &str,
-    range: Option<Range<u64>>,
 ) -> Result<AuthorizedMedia, AccessError> {
-    let token = token_from(token);
     let path = state
         .db_path
         .lock()
         .map_err(|_| AccessError::Database("lock".into()))?
         .clone();
     let connection = db::open(&path).map_err(AccessError::Database)?;
-    let (grant_window, project_id, asset_id, rendition, expires_at): (String, String, String, String, String) = connection.query_row("SELECT window_label,project_id,asset_id,rendition,expires_at FROM media_grants WHERE token=?1", [token], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?))).map_err(|_| AccessError::Expired)?;
-    if let Some(expected_window) = window_label {
-        if grant_window != expected_window {
-            return Err(AccessError::Expired);
-        }
-    }
+    let (project_id, asset_id, rendition, expires_at): (String, String, String, String) =
+        connection
+            .query_row(
+                "SELECT project_id,asset_id,rendition,expires_at FROM media_grants WHERE token=?1",
+                [token],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .map_err(|_| AccessError::Expired)?;
     let expires = DateTime::parse_from_rfc3339(&expires_at)
         .map_err(|_| AccessError::Expired)?
         .with_timezone(&Utc);
@@ -462,11 +408,6 @@ pub(crate) fn authorize_grant(
     };
     let path = assets::absolute_path(&state.data_dir, &relative).map_err(AccessError::Database)?;
     let metadata = std::fs::metadata(&path).map_err(|_| AccessError::MissingRendition)?;
-    if let Some(range) = range {
-        if range.start >= range.end || range.end > metadata.len() {
-            return Err(AccessError::InvalidRange);
-        }
-    }
     Ok(AuthorizedMedia {
         path,
         mime: asset.mime,
@@ -571,9 +512,13 @@ mod tests {
                 db_path: std::sync::Mutex::new(db_path.clone()),
                 data_dir: data_dir.clone(),
             };
-            authorize_grant(&state, None, token, None)
+            authorize_grant(&state, token)
         })
         .expect("media server")
+    }
+
+    fn token_from_url(url: &str) -> &str {
+        url.rsplit('/').next().unwrap_or(url)
     }
 
     fn send_request(port: u16, request: &str) -> (String, Vec<u8>) {
@@ -595,41 +540,39 @@ mod tests {
     fn denies_unowned_hash_and_expired_grant() {
         let (_dir, state, asset_id) = state();
         assert_eq!(
-            open_project_media(&state, "main", "p2", &asset_id, Rendition::Original).unwrap_err(),
+            open_project_media(&state, "main", "p2", &asset_id, Rendition::Original, 0)
+                .unwrap_err(),
             AccessError::AssetNotInProject
         );
         let grant =
-            open_project_media(&state, "main", "p1", &asset_id, Rendition::Original).unwrap();
-        let token = token_from(&grant.url).to_string();
+            open_project_media(&state, "main", "p1", &asset_id, Rendition::Original, 0).unwrap();
+        let token = token_from_url(&grant.url).to_string();
         let path = state.db_path.lock().unwrap().clone();
         let connection = db::open(&path).unwrap();
         connection
             .execute(
                 "UPDATE media_grants SET expires_at='2000-01-01T00:00:00Z' WHERE token=?1",
-                [token],
+                [&token],
             )
             .unwrap();
         assert_eq!(
-            authorize_grant(&state, Some("main"), &grant.url, None).unwrap_err(),
+            authorize_grant(&state, &token).unwrap_err(),
             AccessError::Expired
         );
     }
 
     #[test]
-    fn range_only_reads_authorized_asset() {
+    fn authorizes_grant_and_reads_media_metadata() {
         let (_dir, state, asset_id) = state();
         let grant =
-            open_project_media(&state, "main", "p1", &asset_id, Rendition::Original).unwrap();
-        assert_eq!(
-            authorize_grant(&state, Some("other"), &grant.url, None).unwrap_err(),
-            AccessError::Expired
-        );
-        let media = authorize_grant(&state, Some("main"), &grant.url, Some(0..5)).unwrap();
+            open_project_media(&state, "main", "p1", &asset_id, Rendition::Original, 0).unwrap();
+        let token = token_from_url(&grant.url);
+        let media = authorize_grant(&state, token).unwrap();
         assert_eq!(media.bytes, 5);
         assert_eq!(media.mime, "text/plain");
         assert_eq!(
-            authorize_grant(&state, Some("main"), &grant.url, Some(0..6)).unwrap_err(),
-            AccessError::InvalidRange
+            authorize_grant(&state, "mg_missing").unwrap_err(),
+            AccessError::Expired
         );
     }
 
@@ -637,8 +580,8 @@ mod tests {
     fn serves_media_over_loopback_http_with_ranges_and_guards() {
         let (_dir, state, asset_id) = state();
         let grant =
-            open_project_media(&state, "main", "p1", &asset_id, Rendition::Original).unwrap();
-        let token = token_from(&grant.url);
+            open_project_media(&state, "main", "p1", &asset_id, Rendition::Original, 0).unwrap();
+        let token = token_from_url(&grant.url);
         let port = start_test_server(&state);
         let host = format!("127.0.0.1:{port}");
 
@@ -693,7 +636,7 @@ mod tests {
             port,
             &format!("GET /../{token} HTTP/1.1\r\nHost: {host}\r\n\r\n"),
         );
-        assert!(head.starts_with("HTTP/1.1 404 Not Found"), "{head}");
+        assert!(head.starts_with("HTTP/1.1 403 Forbidden"), "{head}");
     }
 
     #[test]
@@ -701,8 +644,8 @@ mod tests {
         let content: Vec<u8> = (0..300_000u32).map(|value| (value % 251) as u8).collect();
         let (_dir, state, asset_id) = state_with(&content, "video", "video/mp4");
         let grant =
-            open_project_media(&state, "main", "p1", &asset_id, Rendition::Original).unwrap();
-        let token = token_from(&grant.url);
+            open_project_media(&state, "main", "p1", &asset_id, Rendition::Original, 0).unwrap();
+        let token = token_from_url(&grant.url);
         let port = start_test_server(&state);
         let host = format!("127.0.0.1:{port}");
 
@@ -729,12 +672,12 @@ mod tests {
 
     #[test]
     fn parses_only_single_byte_ranges() {
-        assert_eq!(parse_byte_range("bytes=0-4", Some(10)), Some(0..5));
-        assert_eq!(parse_byte_range("bytes=5-", Some(10)), Some(5..10));
-        assert_eq!(parse_byte_range("bytes=-4", Some(10)), Some(6..10));
-        assert_eq!(parse_byte_range("bytes=10-", Some(10)), None);
-        assert_eq!(parse_byte_range("bytes=0-1,4-5", Some(10)), None);
-        assert_eq!(parse_byte_range("bytes=-0", Some(10)), None);
-        assert_eq!(parse_byte_range("bytes=7-3", Some(10)), None);
+        assert_eq!(parse_byte_range("bytes=0-4", 10), Some(0..5));
+        assert_eq!(parse_byte_range("bytes=5-", 10), Some(5..10));
+        assert_eq!(parse_byte_range("bytes=-4", 10), Some(6..10));
+        assert_eq!(parse_byte_range("bytes=10-", 10), None);
+        assert_eq!(parse_byte_range("bytes=0-1,4-5", 10), None);
+        assert_eq!(parse_byte_range("bytes=-0", 10), None);
+        assert_eq!(parse_byte_range("bytes=7-3", 10), None);
     }
 }

@@ -1,5 +1,4 @@
 pub(crate) mod access;
-pub(crate) mod derive;
 pub(crate) mod export_task;
 pub(crate) mod grants;
 pub(crate) mod ingest;

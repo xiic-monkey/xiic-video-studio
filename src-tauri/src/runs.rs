@@ -168,6 +168,11 @@ pub fn save_run(state: &AppState, run: &RunRecord) -> Result<(), String> {
 
 pub(crate) fn save_run_at(path: &PathBuf, run: &RunRecord) -> Result<(), String> {
     let connection = db::open(path)?;
+    write_run(&connection, run)
+}
+
+/// 在已有连接 / 事务上写入运行记录，供导入等需要原子落库的调用复用。
+pub(crate) fn write_run(connection: &rusqlite::Connection, run: &RunRecord) -> Result<(), String> {
     let payload = serde_json::to_string(run).map_err(|error| error.to_string())?;
     connection
         .execute(
@@ -792,16 +797,12 @@ pub(crate) async fn store_outputs_for_poll(
     store_outputs(app, &state, run, outputs).await
 }
 
-pub(crate) fn save_asset(state: &AppState, asset: &AssetRef) -> Result<(), AppError> {
-    let path =
-        db_path(state).map_err(|message| AppError::new("STORAGE_DB_FAILED", message, false))?;
-    let connection =
-        db::open(&path).map_err(|message| AppError::new("STORAGE_DB_FAILED", message, false))?;
+pub(crate) fn save_asset_in_transaction(
+    transaction: &rusqlite::Transaction<'_>,
+    asset: &AssetRef,
+) -> Result<(), AppError> {
     let payload = serde_json::to_string(asset)
         .map_err(|error| AppError::new("STORAGE_JSON_FAILED", error.to_string(), false))?;
-    let transaction = connection
-        .unchecked_transaction()
-        .map_err(|error| AppError::new("STORAGE_DB_FAILED", error.to_string(), false))?;
     transaction
         .execute(
             "INSERT INTO assets (id, kind, path, mime, bytes, width, height, duration, payload, created_at)
@@ -828,7 +829,7 @@ pub(crate) fn save_asset(state: &AppState, asset: &AssetRef) -> Result<(), AppEr
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| AppError::new("PROJECT_ID_REQUIRED", "素材缺少项目归属", false))?;
     record_asset_membership(
-        &transaction,
+        transaction,
         project_id,
         asset,
         &AssetOrigin {
@@ -847,6 +848,18 @@ pub(crate) fn save_asset(state: &AppState, asset: &AssetRef) -> Result<(), AppEr
         },
     )
     .map_err(|error| AppError::new("STORAGE_DB_FAILED", error.to_string(), false))?;
+    Ok(())
+}
+
+pub(crate) fn save_asset(state: &AppState, asset: &AssetRef) -> Result<(), AppError> {
+    let path =
+        db_path(state).map_err(|message| AppError::new("STORAGE_DB_FAILED", message, false))?;
+    let connection =
+        db::open(&path).map_err(|message| AppError::new("STORAGE_DB_FAILED", message, false))?;
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(|error| AppError::new("STORAGE_DB_FAILED", error.to_string(), false))?;
+    save_asset_in_transaction(&transaction, asset)?;
     transaction
         .commit()
         .map_err(|error| AppError::new("STORAGE_DB_FAILED", error.to_string(), false))?;
@@ -1358,6 +1371,10 @@ mod tests {
                         input_transport: vec!["publicUrl".to_string()],
                         async_job: true,
                         durations: None,
+                        modes: Vec::new(),
+                        max_reference_images: None,
+                        max_reference_videos: None,
+                        max_reference_audios: None,
                         max_prompt_chars: None,
                     supports_draft: None,
                     }],
@@ -1519,6 +1536,10 @@ mod tests {
                     input_transport: vec!["publicUrl".to_string()],
                     async_job: true,
                     durations: None,
+                    modes: Vec::new(),
+                    max_reference_images: None,
+                    max_reference_videos: None,
+                    max_reference_audios: None,
                     max_prompt_chars: None,
                 supports_draft: None,
                 }],
@@ -1684,6 +1705,10 @@ mod tests {
                     input_transport: vec!["dataUrl".to_string()],
                     async_job,
                     durations: None,
+                    modes: Vec::new(),
+                    max_reference_images: None,
+                    max_reference_videos: None,
+                    max_reference_audios: None,
                     max_prompt_chars: None,
                 supports_draft: None,
                 }],

@@ -10,7 +10,7 @@ import { nodeIssues } from '../domain/graph/validate';
 import { selectedAssetOf } from '../domain/graph/cacheKey';
 import { placeCopy } from '../domain/graph/placement';
 import { measuredSizes } from '../canvas/mapping';
-import { assetThumbUrl, selectRunCandidate, splitSheet } from '../services/tauri';
+import { selectRunCandidate, splitSheet } from '../services/tauri';
 import { useBoardStore } from '../stores/boardStore';
 import { useProviderStore } from '../stores/providerStore';
 import { useRunStore } from '../stores/runStore';
@@ -28,6 +28,8 @@ import { TemplateSection } from './TemplateSection';
 import { appendTemplate, promptFieldKey } from './templates';
 import { FieldEditor, type FieldChangeOptions } from './FieldEditor';
 import { MaskEditor } from './MaskEditor';
+import { AssetThumb } from '../ui/AssetThumb';
+import { useAssetThumbUrl } from '../nodes/useAssetUrl';
 import { NodeStylePicker } from '../ui/NodeStylePicker';
 import { styleSlotsOf } from '../domain/prompts/compose';
 import type { StyleSlot } from '../domain/prompts/stylePresets';
@@ -42,11 +44,6 @@ import {
 import { candidateKind } from '../domain/nodes/candidate';
 import { type VideoMode } from '../domain/nodes/definitions';
 
-/** 视角缩略图缓存键：带上项目 id，切项目后允许重新请求；空串也算已请求过。 */
-function viewThumbKey(projectId: string | undefined, assetId: string): string {
-  return `${projectId ?? ''}:${assetId}`;
-}
-
 export function Inspector() {
   const board = useBoardStore((state) => state.board);
   const nodeId = useBoardStore((state) => state.selectedNodeId);
@@ -55,9 +52,7 @@ export function Inspector() {
   const runs = useRunStore((state) => state.runs);
   const [busy, setBusy] = useState(false);
   const [splitting, setSplitting] = useState(false);
-  const [viewThumbs, setViewThumbs] = useState<Record<string, string>>({});
   const [maskEditorOpen, setMaskEditorOpen] = useState(false);
-  const [maskUrl, setMaskUrl] = useState('');
   const requestRun = useRunController((state) => state.requestRun);
   const cancelActiveRun = useRunController((state) => state.cancelRun);
   const runBusy = useRunController((state) => Boolean(nodeId && state.busy[nodeId]));
@@ -135,33 +130,7 @@ export function Inspector() {
   const maskNode = Boolean(node && isMaskNode(node));
   const maskSourceId = board && nodeId ? sourceAssetIdOf(board, nodeId, Object.values(runs)) : undefined;
   const maskAssetId = node ? maskAssetIdOf(node) : undefined;
-
-  useEffect(() => {
-    let alive = true;
-    if (!maskAssetId) {
-      setMaskUrl('');
-      return;
-    }
-    void assetThumbUrl(project?.id ?? '', maskAssetId).then((url) => {
-      if (alive) setMaskUrl(url);
-    }).catch(() => undefined);
-    return () => { alive = false; };
-  }, [maskAssetId]);
-
-  useEffect(() => {
-    let alive = true;
-    // 空串也是合法的「已请求」结果：用 hasOwn 判断，避免 assetThumbUrl 返回空串时无限重试。
-    const missing = views.filter((view) => !Object.hasOwn(viewThumbs, viewThumbKey(project?.id, view.assetId)));
-    if (!missing.length) return;
-    void Promise.all(missing.map(async (view) => {
-      const key = viewThumbKey(project?.id, view.assetId);
-      const url = await assetThumbUrl(project?.id ?? '', view.assetId);
-      return [key, url] as const;
-    })).then((entries) => {
-      if (alive) setViewThumbs((items) => ({ ...items, ...Object.fromEntries(entries) }));
-    }).catch(() => undefined);
-    return () => { alive = false; };
-  }, [views, viewThumbs, project?.id]);
+  const maskUrl = useAssetThumbUrl(maskAssetId, project?.id);
 
   // 注意：所有 hooks 必须在下面的早退之前调用，否则切换选中时 hooks 数量变化会让 React 崩溃（白屏）。
   if (!node || !def) {
@@ -281,9 +250,9 @@ export function Inspector() {
     });
   }
 
-  /** 这个节点的正文写在哪个字段（prompt 或 text）。 */
+  /** 这个节点的正文写在哪个字段（prompt 或 text）；没有合适字段时为 undefined。 */
   const promptField = promptFieldKey(activeNode);
-  const promptText = String(activeNode.data[promptField] ?? '');
+  const promptText = promptField ? String(activeNode.data[promptField] ?? '') : '';
 
   /**
    * 把一段模板追加进正文。
@@ -292,6 +261,7 @@ export function Inspector() {
    * 锁定时拼装只看锁定文本，插进去也进不了提示词，说一声免得以为坏了。
    */
   function applyTemplate(body: string) {
+    if (!promptField) return;
     useBoardStore.getState().apply({
       type: 'setNodeData',
       nodeId: activeNode.id,
@@ -410,7 +380,7 @@ export function Inspector() {
         <PromptSection node={node} preview={preview} limit={promptLimit} onToggleLock={togglePromptLock} />
       )}
 
-      {promptable && (
+      {promptable && promptField && (
         <TemplateSection text={promptText} onApply={applyTemplate} />
       )}
 
@@ -488,21 +458,18 @@ export function Inspector() {
             </div>
             {views.length ? (
               <div className="sheet-views">
-                {views.map((view) => {
-                  const thumbnail = viewThumbs[viewThumbKey(project?.id, view.assetId)];
-                  return (
-                    <button
-                      key={view.assetId}
-                      type="button"
-                      className={referenceIds.includes(view.assetId) ? 'active' : ''}
-                      title={`${view.label}（点击${referenceIds.includes(view.assetId) ? '取消' : '设为'}参考图）`}
-                      onClick={() => toggleReference(view.assetId)}
-                    >
-                      {thumbnail && <img src={thumbnail} alt={view.label} />}
-                      <span>{view.label}</span>
-                    </button>
-                  );
-                })}
+                {views.map((view) => (
+                  <button
+                    key={view.assetId}
+                    type="button"
+                    className={referenceIds.includes(view.assetId) ? 'active' : ''}
+                    title={`${view.label}（点击${referenceIds.includes(view.assetId) ? '取消' : '设为'}参考图）`}
+                    onClick={() => toggleReference(view.assetId)}
+                  >
+                    <AssetThumb projectId={project?.id} assetId={view.assetId} alt={view.label} />
+                    <span>{view.label}</span>
+                  </button>
+                ))}
               </div>
             ) : (
               <p className="inspector-note">运行后可拆成单张视角，勾选后作为本节点的参考图。</p>

@@ -39,23 +39,16 @@ fn is_blocked_ipv4(v4: std::net::Ipv4Addr) -> bool {
 }
 
 fn is_blocked_ipv6(v6: std::net::Ipv6Addr) -> bool {
-    if v6.is_loopback() || v6.is_unspecified() {
+    // ::1、::、fc00::/7 唯一本地、fe80::/10 链路本地都要拦。
+    if v6.is_loopback()
+        || v6.is_unspecified()
+        || v6.is_unique_local()
+        || v6.is_unicast_link_local()
+    {
         return true;
     }
-    let first = v6.segments()[0];
-    // fc00::/7：IPv6 唯一本地地址（私网）。
-    if first & 0xfe00 == 0xfc00 {
-        return true;
-    }
-    // fe80::/10：链路本地地址。
-    if first & 0xffc0 == 0xfe80 {
-        return true;
-    }
-    // IPv4-mapped（::ffff:a.b.c.d）与兼容写法也要按内嵌 IPv4 的私网规则拦截。
-    if let Some(v4) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
-        return is_blocked_ipv4(v4);
-    }
-    false
+    // IPv4-mapped（::ffff:a.b.c.d）按内嵌 IPv4 的私网规则拦截。
+    v6.to_ipv4_mapped().map_or(false, is_blocked_ipv4)
 }
 
 #[cfg(test)]

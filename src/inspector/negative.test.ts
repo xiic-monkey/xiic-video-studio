@@ -36,4 +36,10 @@ describe('mergeNegative', () => {
   it('中英文逗号都能切', () => {
     expect(mergeNegative('红色车, 蓝衣服', '文字')).toBe('红色车，蓝衣服，文字');
   });
+
+  it('顿号枚举里已有个别条目不重复追加', () => {
+    expect(
+      mergeNegative('文字、水印', '文字、水印、字幕、logo、签名、印章'),
+    ).toBe('文字、水印，字幕、logo、签名、印章');
+  });
 });

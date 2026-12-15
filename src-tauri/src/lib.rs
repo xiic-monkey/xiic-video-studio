@@ -84,7 +84,7 @@ pub(crate) fn http_client() -> Result<Client, String> {
         // 默认重定向策略会直接跟随，先请求后校验就给了 SSRF 留口子：
         // 每一跳都重新校验目标地址，并且最多跟随 5 跳。
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() > 5 {
+            if attempt.previous().len() >= 5 {
                 return attempt.error("too many redirects");
             }
             match security::validate_remote_url(attempt.url().as_str()) {
@@ -1404,10 +1404,7 @@ async fn start_run(
             )
             .map_err(|error| error.to_string())?;
     }
-    let state_owned = AppState {
-        db_path: Mutex::new(db_path),
-        data_dir: state.data_dir.clone(),
-    };
+    let state_owned = clone_state(&state)?;
     let app_clone = app.clone();
     let run_clone = run.clone();
     tauri::async_runtime::spawn(async move {
@@ -1680,10 +1677,18 @@ fn open_project_media(
     asset_id: String,
     rendition: media::access::Rendition,
     state: State<'_, AppState>,
+    media_port: State<'_, media::access::MediaPort>,
     window: tauri::Window,
 ) -> Result<media::access::MediaGrant, String> {
-    media::access::open_project_media(&state, window.label(), &project_id, &asset_id, rendition)
-        .map_err(|error| error.to_string())
+    media::access::open_project_media(
+        &state,
+        window.label(),
+        &project_id,
+        &asset_id,
+        rendition,
+        media_port.0,
+    )
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -2020,43 +2025,6 @@ fn cancel_media_task(
 }
 
 #[tauri::command]
-async fn extract_media_frame(
-    project_id: String,
-    asset_id: String,
-    selector: media::derive::FrameSelector,
-    state: State<'_, AppState>,
-) -> Result<media::derive::DerivedFrame, String> {
-    let owned = clone_state(&state)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let db_path = owned.db_path.lock().map_err(|_| "db lock".to_string())?.clone();
-        let connection = db::open(&db_path)?;
-        let source = production::repository::require_project_asset(&connection, &project_id, &asset_id).map_err(|error| error.to_string())?;
-        if source.kind != "video" { return Err("MEDIA_FRAME_SOURCE_NOT_VIDEO".into()); }
-        let source_path = assets::absolute_path(&owned.data_dir, &source.path)?;
-        let ffmpeg = media::render::configured_ffmpeg().ok_or("MEDIA_TOOL_UNAVAILABLE:ffmpeg")?;
-        let ffprobe = media::probe::configured_ffprobe().ok_or("MEDIA_TOOL_UNAVAILABLE:ffprobe")?;
-        let key = media::derive::derivation_key(&asset_id, &selector, 1);
-        let staging = owned.data_dir.join(".staging").join(format!("frame-{key}"));
-        std::fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
-        let output = staging.join("frame.png");
-        let actual_ticks = media::derive::extract_frame(&ffmpeg, &ffprobe, &source_path, &selector, &output, &|| false)?;
-        let bytes = std::fs::read(&output).map_err(|error| error.to_string())?;
-        let mut derived = assets::store_bytes(&owned.data_dir, &bytes, "image", "image/png", json!({"projectId":project_id,"sourceAssetId":asset_id,"kind":"derived-frame","selector":selector,"actualTicks":actual_ticks,"derivationKey":key}))?;
-        let decoded = image::ImageReader::open(&assets::absolute_path(&owned.data_dir, &derived.path)?).map_err(|error| error.to_string())?.with_guessed_format().map_err(|error| error.to_string())?.decode().map_err(|error| error.to_string())?;
-        derived.width = Some(decoded.width()); derived.height = Some(decoded.height());
-        let mut connection = db::open(&db_path)?;
-        let transaction = connection.transaction().map_err(|error| error.to_string())?;
-        transaction.execute("INSERT INTO assets (id,kind,path,mime,bytes,width,height,payload,created_at) VALUES (?1,'image',?2,'image/png',?3,?4,?5,?6,?7) ON CONFLICT(id) DO NOTHING", params![derived.id,derived.path,derived.bytes,derived.width,derived.height,serde_json::to_string(&derived).map_err(|error| error.to_string())?,derived.created_at]).map_err(|error| error.to_string())?;
-        production::repository::record_asset_membership(&transaction,&project_id,&derived,&production::repository::AssetOrigin{kind:"frame-extract".into(),reference:Some(asset_id.clone())}).map_err(|error| error.to_string())?;
-        transaction.commit().map_err(|error| error.to_string())?;
-        let _ = std::fs::remove_dir_all(staging);
-        Ok(media::derive::DerivedFrame { asset_id: derived.id, source_asset_id: asset_id, actual_ticks })
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
 fn list_production_entities(project_id: String, kind: Option<String>, state: State<'_, AppState>) -> Result<Vec<Value>, String> {
     let path = state.db_path.lock().map_err(|_| "db lock".to_string())?.clone();
     let connection = db::open(&path)?;
@@ -2141,19 +2109,8 @@ fn record_production_review(project_id: String, change_id: String, expected_revi
 }
 
 #[tauri::command]
-fn assemble_episode(project_id: String, change_id: String, expected_revisions: std::collections::HashMap<String, i64>, episode_id: String, payload: Value, state: State<'_, AppState>) -> Result<production::types::ChangeResult, String> {
-    production_operation(project_id, change_id, expected_revisions, json!({"id":episode_id,"kind":"episode","op":"assembleEpisode","payload":payload}), state)
-}
-
-#[tauri::command]
 fn replace_timeline_clip(project_id: String, change_id: String, expected_revisions: std::collections::HashMap<String, i64>, timeline_id: String, payload: Value, state: State<'_, AppState>) -> Result<production::types::ChangeResult, String> {
     production_operation(project_id, change_id, expected_revisions, json!({"id":timeline_id,"kind":"timeline","op":"replaceTimelineClip","payload":payload}), state)
-}
-
-#[tauri::command]
-fn revert_production_change(project_id: String, change_id: String, expected_revisions: std::collections::HashMap<String, i64>, entity_id: String, payload: Value, state: State<'_, AppState>) -> Result<production::types::ChangeResult, String> {
-    let kind = production_entity_kind(&state, &project_id, &entity_id)?;
-    production_operation(project_id, change_id, expected_revisions, json!({"id":entity_id,"kind":kind,"op":"revertProductionChange","payload":payload}), state)
 }
 
 #[derive(serde::Serialize)]
@@ -2314,7 +2271,7 @@ async fn start_media_export(
     transaction.execute("UPDATE media_tasks SET status='running',updated_at=?2 WHERE id=?1", params![task_id,Utc::now().to_rfc3339()]).map_err(|error| error.to_string())?;
     transaction.execute("UPDATE media_exports SET status='rendering',updated_at=?2 WHERE export_id=?1", params![preview_id,Utc::now().to_rfc3339()]).map_err(|error| error.to_string())?;
     transaction.commit().map_err(|error| error.to_string())?;
-    let state_owned = AppState { db_path: Mutex::new(db_path), data_dir: state.data_dir.clone() };
+    let state_owned = clone_state(&state)?;
     let preview_id_owned = preview_id.clone();
     let project_id_owned = project_id.clone();
     let task_id_owned = task_id.clone();
@@ -2435,15 +2392,7 @@ async fn import_legacy_project(
     state: State<'_, AppState>,
 ) -> Result<import::LegacyImportResult, String> {
     let data_dir = state.data_dir.clone();
-    let db_path = state
-        .db_path
-        .lock()
-        .map_err(|_| "db lock".to_string())?
-        .clone();
-    let owned = AppState {
-        db_path: std::sync::Mutex::new(db_path),
-        data_dir: data_dir.clone(),
-    };
+    let owned = clone_state(&state)?;
     let target = std::path::PathBuf::from(&path);
     let roots = import_allowed_roots(&data_dir, &target);
     let document = import::read_legacy_document(&target, &roots).map_err(|error| error.message)?;
@@ -2481,7 +2430,6 @@ async fn export_project(
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             let app_data = app.path().app_data_dir()?;
@@ -2496,21 +2444,13 @@ pub fn run() {
                 data_dir: app_data.clone(),
             });
             // 媒体走本机回环 HTTP 流式服务（自定义协议只能整块返回，大视频会占满内存）。
-            media::access::start_media_server(app.handle().clone())
+            let media_port = media::access::start_media_server(app.handle().clone())
                 .map_err(std::io::Error::other)?;
+            app.manage(media::access::MediaPort(media_port));
             {
                 let handle = app.handle().clone();
                 let state = app.state::<AppState>();
-                let owned = AppState {
-                    db_path: Mutex::new(
-                        state
-                            .db_path
-                            .lock()
-                            .map_err(|_| "db lock poisoned".to_string())?
-                            .clone(),
-                    ),
-                    data_dir: state.data_dir.clone(),
-                };
+                let owned = clone_state(&state).map_err(std::io::Error::other)?;
                 jobs::resume_pending_on_start(handle.clone(), &owned);
                 // 同步生图不建 job 行：进程被换掉时正在跑的请求会被硬生生打断，
                 // 记录永远停在 running，界面就一直显示「生成中」。
@@ -2567,7 +2507,6 @@ pub fn run() {
             import_clipboard_image,
             list_media_tasks,
             cancel_media_task,
-            extract_media_frame,
             list_production_entities,
             apply_production_change,
             save_breakdown_draft,
@@ -2575,9 +2514,7 @@ pub fn run() {
             list_subject_versions,
             adopt_shot_media,
             record_production_review,
-            assemble_episode,
             replace_timeline_clip,
-            revert_production_change,
             prepare_media_export,
             start_media_export,
             split_sheet,

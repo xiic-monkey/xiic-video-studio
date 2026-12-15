@@ -29,7 +29,6 @@ tauri = { version = "2", features = [] }
 # 只能由后端直接读系统剪贴板（只开 read-image 权限）。
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-dialog = "2"
-tauri-plugin-opener = "2"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["sync", "macros", "rt", "time"] }

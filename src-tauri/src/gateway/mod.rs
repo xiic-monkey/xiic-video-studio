@@ -75,6 +75,14 @@ pub struct ModelCapability {
     #[serde(default)]
     pub durations: Option<Value>,
     #[serde(default)]
+    pub modes: Vec<String>,
+    #[serde(default)]
+    pub max_reference_images: Option<usize>,
+    #[serde(default)]
+    pub max_reference_videos: Option<usize>,
+    #[serde(default)]
+    pub max_reference_audios: Option<usize>,
+    #[serde(default)]
     pub max_prompt_chars: Option<u32>,
     /// 该能力是否支持草稿档（先出样片、满意后用样片定稿）。
     /// None = 老数据没声明这个字段，按「不拦」处理。
@@ -207,6 +215,21 @@ pub struct CapabilityRequest {
     #[serde(default)]
     pub inputs: Vec<PreparedInput>,
     pub client_request_id: String,
+}
+
+/// 供应商响应里 `error` 字段取文案：兼容 `{"message": "..."}` 与纯字符串两种写法。
+pub fn upstream_error_message(error: &Value) -> Option<String> {
+    if let Some(text) = error.get("message").and_then(Value::as_str) {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    error
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
 }
 
 /// 负向约束的统一落地方式。
@@ -576,6 +599,10 @@ pub fn test_profile(adapter: &str, base_url: &str) -> ProviderProfile {
                 input_transport: vec!["dataUrl".to_string()],
                 async_job: false,
                 durations: None,
+                modes: Vec::new(),
+                max_reference_images: None,
+                max_reference_videos: None,
+                max_reference_audios: None,
                 max_prompt_chars: None,
             supports_draft: None,
             }],

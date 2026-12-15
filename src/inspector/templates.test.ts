@@ -10,6 +10,10 @@ describe('promptFieldKey', () => {
   it('文本素材节点用 text', () => {
     expect(promptFieldKey(node('t', 'text_source'))).toBe('text');
   });
+
+  it('音频节点的 text 是台词，没有模板入口', () => {
+    expect(promptFieldKey(node('a', 'audio'))).toBeUndefined();
+  });
 });
 
 describe('appendTemplate', () => {

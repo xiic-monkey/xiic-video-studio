@@ -25,6 +25,7 @@ interface Props {
 export function TemplateSection({ text, onApply }: Props) {
   const templates = useTemplateStore((state) => state.templates);
   const loaded = useTemplateStore((state) => state.loaded);
+  const error = useTemplateStore((state) => state.error);
   const load = useTemplateStore((state) => state.load);
   const save = useTemplateStore((state) => state.save);
   const remove = useTemplateStore((state) => state.remove);
@@ -107,7 +108,19 @@ export function TemplateSection({ text, onApply }: Props) {
           ))}
         </div>
       )}
-      {!templates.length && !formOpen && (
+      {error && (
+        <p className="inspector-note">
+          模板加载失败：{error}{' '}
+          <button
+            type="button"
+            className="studio-button secondary"
+            onClick={() => void load()}
+          >
+            重试
+          </button>
+        </p>
+      )}
+      {!templates.length && !formOpen && !error && (
         <p className="inspector-note">还没有模板。写好一段正文后点「存为模板」，之后任意节点都能一键插入。</p>
       )}
 

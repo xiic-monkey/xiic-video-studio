@@ -50,6 +50,16 @@ pub fn extension_for(mime: &str, kind: &str) -> &'static str {
     }
 }
 
+/// 内容寻址 id：字节的 SHA-256 十六进制。
+pub fn content_id(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// 内容寻址相对路径：`assets/{id 前两位}/{id}.{扩展名}`。
+pub fn relative_path_for(id: &str, kind: &str, mime: &str) -> String {
+    format!("assets/{}/{}.{}", &id[0..2], id, extension_for(mime, kind))
+}
+
 pub fn store_bytes(
     root: &Path,
     bytes: &[u8],
@@ -57,12 +67,22 @@ pub fn store_bytes(
     mime: &str,
     provenance: Value,
 ) -> Result<AssetRef, String> {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let id = hex::encode(hasher.finalize());
-    let extension = extension_for(mime, kind);
-    let relative = format!("assets/{}/{}.{}", &id[0..2], id, extension);
+    let id = content_id(bytes);
+    store_bytes_with_id(root, &id, bytes, kind, mime, provenance).map(|(asset, _)| asset)
+}
+
+/// 写入内容寻址文件：调用方已算好 id 时跳过重复 SHA-256；返回是否新建了磁盘文件。
+pub fn store_bytes_with_id(
+    root: &Path,
+    id: &str,
+    bytes: &[u8],
+    kind: &str,
+    mime: &str,
+    provenance: Value,
+) -> Result<(AssetRef, bool), String> {
+    let relative = relative_path_for(id, kind, mime);
     let absolute = area_path(root, &relative)?;
+    let mut created = false;
     if !absolute.exists() {
         if let Some(parent) = absolute.parent() {
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -75,21 +95,25 @@ pub fn store_bytes(
             let _ = fs::remove_file(&temporary);
             return Err(error);
         }
+        created = true;
     }
-    Ok(AssetRef {
-        id,
-        kind: kind.to_string(),
-        path: relative,
-        thumb_path: None,
-        proxy_path: None,
-        mime: mime.to_string(),
-        width: None,
-        height: None,
-        duration: None,
-        bytes: bytes.len() as u64,
-        created_at: chrono::Utc::now().to_rfc3339(),
-        provenance,
-    })
+    Ok((
+        AssetRef {
+            id: id.to_string(),
+            kind: kind.to_string(),
+            path: relative,
+            thumb_path: None,
+            proxy_path: None,
+            mime: mime.to_string(),
+            width: None,
+            height: None,
+            duration: None,
+            bytes: bytes.len() as u64,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            provenance,
+        },
+        created,
+    ))
 }
 
 pub fn store_reader<R, F>(
@@ -141,7 +165,7 @@ where
         drop(staged);
         validate(&stage_path, &prefix)?;
         let id = hex::encode(hasher.finalize());
-        let relative = format!("assets/{}/{}.{}", &id[..2], id, extension_for(mime, kind));
+        let relative = relative_path_for(&id, kind, mime);
         let absolute = area_path(root, &relative)?;
         if let Some(parent) = absolute.parent() {
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;

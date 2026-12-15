@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } f
 import { Eraser, Paintbrush, Save, Trash2, X } from 'lucide-react';
 import { maskPaintedRatio } from '../domain/nodes/mask';
 import { assetUrl, saveMask, type MaskAsset } from '../services/tauri';
+import { Dialog } from '../ui/Dialog';
 
 interface MaskEditorProps {
   sourceAssetId: string;
@@ -168,54 +169,50 @@ export function MaskEditor({ sourceAssetId, nodeId, nodeType, projectId, onClose
   }
 
   return (
-    <div className="settings-backdrop" onMouseDown={(event) => {
-      if (event.target === event.currentTarget) onClose();
-    }}>
-      <div className="mask-dialog" role="dialog" aria-label="局部重绘蒙版">
-        <header className="mask-dialog-head">
-          <div>
-            <span className="studio-eyebrow">局部重绘</span>
-            <h2>绘制重绘蒙版</h2>
-          </div>
-          <button type="button" title="关闭" onClick={onClose}><X size={14} /></button>
-        </header>
-        <p className="inspector-note">在源图上涂抹要重绘的区域（半透明白色）；其余部分会保持原样。橡皮可以擦掉画错的地方。</p>
-        <div className="mask-tools">
-          <button
-            type="button"
-            className={tool === 'brush' ? 'active' : ''}
-            onClick={() => setTool('brush')}
-          ><Paintbrush size={12} /> 画笔</button>
-          <button
-            type="button"
-            className={tool === 'eraser' ? 'active' : ''}
-            onClick={() => setTool('eraser')}
-          ><Eraser size={12} /> 橡皮</button>
-          <label>
-            笔刷 {brush}px
-            <input type="range" min={8} max={200} value={brush} onChange={(event) => setBrush(Number(event.target.value))} />
-          </label>
-          <button type="button" onClick={clearMask}><Trash2 size={12} /> 清空</button>
-          <span className="mask-coverage">已涂 {coverage}%</span>
+    <Dialog open onClose={onClose} label="局部重绘蒙版" className="mask-dialog">
+      <header className="mask-dialog-head">
+        <div>
+          <span className="studio-eyebrow">局部重绘</span>
+          <h2>绘制重绘蒙版</h2>
         </div>
-        <div className="mask-stage">
-          <canvas
-            ref={displayRef}
-            onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
-            onPointerCancel={onPointerUp}
-          />
-          {!ready && <p className="mask-stage-note">{error || '正在加载源图…'}</p>}
-        </div>
-        {error && ready && <p className="inspector-warning">{error}</p>}
-        <footer className="mask-dialog-foot">
-          <button type="button" className="studio-button secondary" onClick={onClose}>取消</button>
-          <button type="button" className="studio-button" disabled={!ready || saving} onClick={() => void save()}>
-            <Save size={12} /> {saving ? '保存中…' : '保存蒙版'}
-          </button>
-        </footer>
+        <button type="button" title="关闭" onClick={onClose}><X size={14} /></button>
+      </header>
+      <p className="inspector-note">在源图上涂抹要重绘的区域（半透明白色）；其余部分会保持原样。橡皮可以擦掉画错的地方。</p>
+      <div className="mask-tools">
+        <button
+          type="button"
+          className={tool === 'brush' ? 'active' : ''}
+          onClick={() => setTool('brush')}
+        ><Paintbrush size={12} /> 画笔</button>
+        <button
+          type="button"
+          className={tool === 'eraser' ? 'active' : ''}
+          onClick={() => setTool('eraser')}
+        ><Eraser size={12} /> 橡皮</button>
+        <label>
+          笔刷 {brush}px
+          <input type="range" min={8} max={200} value={brush} onChange={(event) => setBrush(Number(event.target.value))} />
+        </label>
+        <button type="button" onClick={clearMask}><Trash2 size={12} /> 清空</button>
+        <span className="mask-coverage">已涂 {coverage}%</span>
       </div>
-    </div>
+      <div className="mask-stage">
+        <canvas
+          ref={displayRef}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerUp}
+        />
+        {!ready && <p className="mask-stage-note">{error || '正在加载源图…'}</p>}
+      </div>
+      {error && ready && <p className="inspector-warning">{error}</p>}
+      <footer className="mask-dialog-foot">
+        <button type="button" className="studio-button secondary" onClick={onClose}>取消</button>
+        <button type="button" className="studio-button" disabled={!ready || saving} onClick={() => void save()}>
+          <Save size={12} /> {saving ? '保存中…' : '保存蒙版'}
+        </button>
+      </footer>
+    </Dialog>
   );
 }

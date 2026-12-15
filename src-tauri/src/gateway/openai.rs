@@ -261,9 +261,10 @@ fn image_mime_from_url(url: &str) -> &'static str {
     }
 }
 
-/// 按字节魔数识别常见图片格式；解不开或认不出来时沿用 gpt-image 的默认 PNG。
+/// 按字节魔数识别常见图片格式；只解开头一小段即可判断，解不开时沿用默认 PNG。
 fn image_mime_from_b64(b64: &str) -> &'static str {
-    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) else {
+    let prefix: String = b64.trim().chars().take(24).collect();
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(prefix) else {
         return "image/png";
     };
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {

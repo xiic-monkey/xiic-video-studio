@@ -202,38 +202,43 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   async removeProject(projectId) {
     await deleteStudioProject(projectId);
-    // 删除期间可能有并发删除/切换：基于最新 state 决定下一个项目，
-    // 若等待 listBoards 时目标又变了就重试，避免切到已不存在的项目。
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const state = get();
-      const removedCurrent = state.currentProjectId === projectId;
-      const projects = state.projects.filter((project) => project.id !== projectId);
-      const nextProjectId = removedCurrent ? projects[0]?.id : state.currentProjectId;
-      const boards = removedCurrent && nextProjectId ? await listBoards(nextProjectId) : undefined;
-      let settled = false;
-      set((latest) => {
-        const latestProjects = latest.projects.filter((project) => project.id !== projectId);
-        if (latest.currentProjectId !== projectId) {
-          settled = true;
-          return { projects: latestProjects, error: undefined };
-        }
-        const targetId = latestProjects[0]?.id;
-        if (boards === undefined ? targetId !== undefined : targetId !== nextProjectId) {
-          return latest;
-        }
-        settled = true;
-        return {
-          projects: latestProjects,
-          boards: boards ?? [],
-          currentProjectId: targetId,
-          currentBoardId: (boards ?? [])[0]?.id,
-          error: undefined,
-        };
+    // 删除期间可能有并发删除/切换：基于最新 state 决定下一个项目。
+    const state = get();
+    if (state.currentProjectId !== projectId) {
+      set({
+        projects: state.projects.filter((project) => project.id !== projectId),
+        error: undefined,
       });
-      if (settled) break;
+      writeLastOpened({ projectId: state.currentProjectId, boardId: state.currentBoardId });
+      return;
     }
-    const finalState = get();
-    writeLastOpened({ projectId: finalState.currentProjectId, boardId: finalState.currentBoardId });
+    const projects = state.projects.filter((project) => project.id !== projectId);
+    let targetId = projects[0]?.id;
+    let boards = targetId ? await listBoards(targetId) : [];
+    // await 期间列表可能又变了（例如目标项目被删掉）：重读 state，目标变了最多再取一次。
+    const latest = get();
+    if (latest.currentProjectId !== projectId) {
+      set({
+        projects: latest.projects.filter((project) => project.id !== projectId),
+        error: undefined,
+      });
+      writeLastOpened({ projectId: latest.currentProjectId, boardId: latest.currentBoardId });
+      return;
+    }
+    const latestProjects = latest.projects.filter((project) => project.id !== projectId);
+    const latestTargetId = latestProjects[0]?.id;
+    if (latestTargetId !== targetId) {
+      targetId = latestTargetId;
+      boards = targetId ? await listBoards(targetId) : [];
+    }
+    set({
+      projects: latestProjects,
+      boards: targetId ? boards : [],
+      currentProjectId: targetId,
+      currentBoardId: targetId ? boards[0]?.id : undefined,
+      error: undefined,
+    });
+    writeLastOpened({ projectId: targetId, boardId: targetId ? boards[0]?.id : undefined });
   },
 
   /**

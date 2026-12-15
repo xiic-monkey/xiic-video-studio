@@ -38,7 +38,7 @@ function runSave(snapshot: BoardDoc): Promise<void> {
       // 也必须把后端返回的新修订号写回当前画布，否则下一次保存必然撞修订冲突。
       // 但画布已经切换时不能写：那是另一块画布的修订号。
       useBoardStore.setState({
-        board: current && current.id === snapshot.id && result.revision
+        board: sameBoard && current && result.revision
           ? { ...current, revision: result.revision }
           : current,
         revision: sameBoard ? (result.revision ?? state.revision) : state.revision,
@@ -46,9 +46,7 @@ function runSave(snapshot: BoardDoc): Promise<void> {
         dirty: stillCurrent ? false : state.dirty,
         lastSavedAt: new Date().toISOString(),
       });
-      if (!stillCurrent && useBoardStore.getState().board === snapshot) {
-        scheduleSave(useBoardStore.getState);
-      }
+      if (!stillCurrent) scheduleSave(useBoardStore.getState);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       useBoardStore.setState({ saving: false, saveError: message });
@@ -249,13 +247,7 @@ export const useBoardStore = create<BoardState>((set, get) => ({
   async flush() {
     // 等在途保存结束。切换画布时如果不等，旧画布的响应会晚于新画布加载，
     // revision 与 dirty 都会被写到错误的画布上。
-    while (saveInFlight) {
-      try {
-        await saveInFlight;
-      } catch {
-        // 保存内部已经写好了 saveError，这里只负责等它结束。
-      }
-    }
+    if (saveInFlight) await saveInFlight.catch(() => undefined);
     const snapshot = get().board;
     if (!snapshot || !get().dirty || get().saving) return;
     await runSave(snapshot);

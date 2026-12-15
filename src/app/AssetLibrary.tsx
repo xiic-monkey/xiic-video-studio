@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { FileAudio, FileText, Film, Image as ImageIcon, Search, Upload, X } from 'lucide-react';
-import { assetThumbUrl, assetUsage, deleteProjectAsset, destroyAsset, importMedia, type AssetUsage } from '../services/tauri';
+import { assetUsage, deleteProjectAsset, destroyAsset, importMedia, type AssetUsage } from '../services/tauri';
 import { createNode, getNodeDefinition, sourceNodeType } from '../domain/nodes/definitions';
 import { placeNewNode } from '../domain/graph/placement';
 import { measuredSizes } from '../canvas/mapping';
@@ -8,6 +8,7 @@ import { useBoardStore } from '../stores/boardStore';
 import { useAssetStore } from '../stores/assetStore';
 import { useAssetLibraryStore } from '../stores/assetLibraryStore';
 import { confirmAction } from '../ui/confirmStore';
+import { AssetThumb } from '../ui/AssetThumb';
 import type { AssetRef, BoardDoc } from '../domain/types';
 
 const KIND_LABEL: Record<string, string> = {
@@ -90,7 +91,6 @@ export function AssetLibrary({ projectId, onClose }: AssetLibraryProps) {
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [groupByNode, setGroupByNode] = useState(false);
   const [selectedId, setSelectedId] = useState<string>();
-  const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
   const [importing, setImporting] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string }>();
   const [usage, setUsage] = useState<AssetUsage>();
@@ -160,24 +160,6 @@ export function AssetLibrary({ projectId, onClose }: AssetLibraryProps) {
 
   // 换筛选条件时重置展开数量：否则「显示更多」会留下一半旧结果的偏移。
   useEffect(() => { setLimit(PAGE_SIZE); }, [kind, query]);
-
-  useEffect(() => {
-    let alive = true;
-    // 键带上项目 id：切项目后会按新项目重新请求；空串也算「已请求」，不会无限重试。
-    const missing = visible
-      .filter((item) => item.kind === 'image' && !Object.hasOwn(thumbnails, `${projectId ?? ''}:${item.id}`))
-      .slice(0, 24);
-    if (!missing.length) return;
-    void Promise.all(missing.map(async (item) => {
-      const key = `${projectId ?? ''}:${item.id}`;
-      if (!projectId) return [key, ''] as const;
-      const url = await assetThumbUrl(projectId, item.id);
-      return [key, url] as const;
-    })).then((entries) => {
-      if (alive) setThumbnails((items) => ({ ...items, ...Object.fromEntries(entries) }));
-    }).catch(() => undefined);
-    return () => { alive = false; };
-  }, [visible, thumbnails, projectId]);
 
   const selected = assets.find((item) => item.id === selectedId);
   // 素材节点分三种：图片 / 视频 / 音频。文本与数据没有对应节点。
@@ -290,7 +272,6 @@ export function AssetLibrary({ projectId, onClose }: AssetLibraryProps) {
   }, [assets]);
 
   function renderCard(item: AssetRef) {
-    const thumbnail = thumbnails[`${projectId ?? ''}:${item.id}`];
     return (
       <button
         key={item.id}
@@ -299,16 +280,20 @@ export function AssetLibrary({ projectId, onClose }: AssetLibraryProps) {
         title={item.provenance.displayName ?? item.id}
         onClick={() => setSelectedId(item.id === selectedId ? undefined : item.id)}
       >
-        {item.kind === 'image' && thumbnail
-          ? <img src={thumbnail} alt="" />
-          : (
-            <span className="asset-icon">
-              {item.kind === 'video' ? <Film size={14} />
-                : item.kind === 'audio' ? <FileAudio size={14} />
-                  : item.kind === 'text' || item.kind === 'json' ? <FileText size={14} />
-                    : <ImageIcon size={14} />}
-            </span>
-          )}
+        {item.kind === 'image' ? (
+          <AssetThumb
+            projectId={projectId}
+            assetId={item.id}
+            fallback={<span className="asset-icon"><ImageIcon size={14} /></span>}
+          />
+        ) : (
+          <span className="asset-icon">
+            {item.kind === 'video' ? <Film size={14} />
+              : item.kind === 'audio' ? <FileAudio size={14} />
+                : item.kind === 'text' || item.kind === 'json' ? <FileText size={14} />
+                  : <ImageIcon size={14} />}
+          </span>
+        )}
       </button>
     );
   }

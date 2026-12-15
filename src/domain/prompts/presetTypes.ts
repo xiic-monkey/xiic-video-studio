@@ -72,6 +72,15 @@ export const GENRE_FAMILIES = [
 export type GenreFamily = (typeof GENRE_FAMILIES)[number];
 
 /**
+ * 题材中性族：属于画面/影像类型而不是具体题材的族。
+ *
+ * 这两族没有对应的节点题材预设（题材预设只覆盖另外 7 个族），
+ * 若按大类硬比，选了任何题材都会跟这类项目风格包判成冲突。
+ * 跟画面中性族同理：制作方式不跟题材打架。
+ */
+export const NEUTRAL_GENRE_FAMILIES = ['动画二次元', '写实生活'] as const;
+
+/**
  * 画面族：判断「节点画面风格」与「项目画风」是不是一路的依据。
  *
  * 与题材族不同，画面族里有一部分是「制作方式」而不是「画什么」：

@@ -40,6 +40,14 @@ describe('slotConflicts', () => {
     expect(slotConflicts('pack-cinema', { visual: 'visual-cyber' })).toHaveLength(0);
   });
 
+  it('题材中性族跟任何题材都不算冲突', () => {
+    // 动画二次元 / 写实生活没有对应的题材预设，不能拿任何题材都判冲突。
+    for (const packId of ['pack-anime', 'pack-3d', 'pack-han', 'pack-wedding', 'pack-documentary']) {
+      expect(slotConflicts(packId, { theme: 'theme-cyberpunk' })).toHaveLength(0);
+      expect(slotConflicts(packId, { theme: 'theme-republic-era' })).toHaveLength(0);
+    }
+  });
+
   it('同一画风族不算冲突', () => {
     expect(slotConflicts('pack-ink', { visual: 'visual-dunhuang' })).toHaveLength(0);
   });

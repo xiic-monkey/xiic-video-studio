@@ -128,14 +128,15 @@ function messageOf(error: unknown): string {
  */
 let batchQueue: string[] = [];
 
-async function drainBatch(get: () => RunControllerState): Promise<void> {
+async function drainBatch(): Promise<void> {
   while (batchQueue.length) {
-    if (get().pending) return;
-    const nodeId = batchQueue.shift();
-    if (!nodeId) return;
-    await get().requestRun(nodeId);
+    const state = useRunController.getState();
+    if (state.pending) return;
+    const nodeId = batchQueue[0];
+    batchQueue = batchQueue.slice(1);
+    await state.requestRun(nodeId);
     // 已经准备的这次要等用户确认：停在 pending，确认后由 confirmRun 再续上。
-    if (get().pending) return;
+    if (useRunController.getState().pending) return;
   }
 }
 
@@ -217,7 +218,7 @@ export const useRunController = create<RunControllerState>((set, get) => ({
       return;
     }
     batchQueue = [...nodeIds];
-    await drainBatch(get);
+    await drainBatch();
   },
 
   async confirmRun() {
@@ -241,7 +242,7 @@ export const useRunController = create<RunControllerState>((set, get) => ({
       set((state) => ({ busy: { ...state.busy, [pending.nodeId]: false } }));
     }
     // 确认完这一条，继续准备队列里的下一条（没有队列时是空操作）。
-    await drainBatch(get);
+    await drainBatch();
   },
 
   dismissRun() {

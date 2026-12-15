@@ -3,6 +3,7 @@ import { importLegacyProject } from '../services/tauri';
 import { useStudioStore } from '../stores/studioStore';
 import { useBoardStore } from '../stores/boardStore';
 import { pickLegacyFile, summarizeImport } from './legacy';
+import { Dialog } from '../ui/Dialog';
 
 interface Props {
   open: boolean;
@@ -64,33 +65,31 @@ export function LegacyImportDialog({ open, onClose }: Props) {
   }
 
   return (
-    <div className="confirm-backdrop" role="dialog" aria-modal="true" aria-label="导入旧项目">
-      <div className="confirm-dialog">
-        <header>
-          <h2>导入旧项目</h2>
-          <p className="confirm-sub">读取旧 Frameforge 项目 JSON，素材复制进本地资产库并自动生成一张画布。</p>
-        </header>
-        <div className="inspector-field">
-          <span>项目文件</span>
-          <div className="import-path">
-            <input readOnly value={path} placeholder="尚未选择文件" />
-            <button type="button" className="studio-button secondary" onClick={() => void choose()}>浏览…</button>
-          </div>
+    <Dialog open onClose={onClose} label="导入旧项目" className="confirm-dialog" closeOnBackdrop={false}>
+      <header>
+        <h2>导入旧项目</h2>
+        <p className="confirm-sub">读取旧 Frameforge 项目 JSON，素材复制进本地资产库并自动生成一张画布。</p>
+      </header>
+      <div className="inspector-field">
+        <span>项目文件</span>
+        <div className="import-path">
+          <input readOnly value={path} placeholder="尚未选择文件" />
+          <button type="button" className="studio-button secondary" onClick={() => void choose()}>浏览…</button>
         </div>
-        <p className="inspector-note">导入的节点会被锁定（pinned），改动上游后不会自动重跑，需要手动解锁再生成。</p>
-        {message && <p className={failed ? 'import-error' : 'inspector-warning'}>{message}</p>}
-        {warnings.length > 0 && (
-          <ul className="confirm-warnings">
-            {warnings.map((warning, index) => (<li key={`${index}-${warning}`}>{warning}</li>))}
-          </ul>
-        )}
-        <footer className="confirm-actions">
-          <button type="button" className="studio-button secondary" onClick={onClose} disabled={busy}>关闭</button>
-          <button type="button" className="studio-button" disabled={!path || busy} onClick={() => void run()}>
-            {busy ? '导入中…' : '开始导入'}
-          </button>
-        </footer>
       </div>
-    </div>
+      <p className="inspector-note">导入的节点会被锁定（pinned），改动上游后不会自动重跑，需要手动解锁再生成。</p>
+      {message && <p className={failed ? 'import-error' : 'inspector-warning'}>{message}</p>}
+      {warnings.length > 0 && (
+        <ul className="confirm-warnings">
+          {warnings.map((warning, index) => (<li key={`${index}-${warning}`}>{warning}</li>))}
+        </ul>
+      )}
+      <footer className="confirm-actions">
+        <button type="button" className="studio-button secondary" onClick={onClose} disabled={busy}>关闭</button>
+        <button type="button" className="studio-button" disabled={!path || busy} onClick={() => void run()}>
+          {busy ? '导入中…' : '开始导入'}
+        </button>
+      </footer>
+    </Dialog>
   );
 }

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Image as ImageIcon, Search } from 'lucide-react';
-import { assetThumbUrl } from '../services/tauri';
 import { useAssetStore } from '../stores/assetStore';
 import type { AssetRef } from '../domain/types';
+import { AssetThumb } from './AssetThumb';
 import { Dialog } from './Dialog';
 
 interface AssetPickerDialogProps {
@@ -26,7 +26,6 @@ export function AssetPickerDialog({ open, projectId, kind, title, onClose, onPic
   const load = useAssetStore((state) => state.load);
   const storedProjectId = useAssetStore((state) => state.projectId);
   const [query, setQuery] = useState('');
-  const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (!open) return;
@@ -45,23 +44,6 @@ export function AssetPickerDialog({ open, projectId, kind, title, onClose, onPic
     });
   }, [assets, query, kind]);
 
-  useEffect(() => {
-    if (!open) return;
-    let alive = true;
-    // 键带上项目 id：切项目后重新请求；空串也用 hasOwn 记为已请求，避免 effect 自循环。
-    const missing = images.filter((item) => !Object.hasOwn(thumbnails, `${projectId ?? ''}:${item.id}`)).slice(0, 24);
-    if (!missing.length) return;
-    void Promise.all(missing.map(async (item) => {
-      const key = `${projectId ?? ''}:${item.id}`;
-      if (!projectId) return [key, ''] as const;
-      const url = await assetThumbUrl(projectId, item.id);
-      return [key, url] as const;
-    })).then((entries) => {
-      if (alive) setThumbnails((items) => ({ ...items, ...Object.fromEntries(entries) }));
-    }).catch(() => undefined);
-    return () => { alive = false; };
-  }, [open, images, thumbnails, projectId]);
-
   return (
     <Dialog open={open} onClose={onClose} label={title ?? '选择图片'} className="asset-picker-dialog">
       <header className="settings-head">
@@ -79,22 +61,21 @@ export function AssetPickerDialog({ open, projectId, kind, title, onClose, onPic
         />
       </label>
       <div className="asset-grid">
-        {images.slice(0, 60).map((item) => {
-          const thumbnail = thumbnails[`${projectId ?? ''}:${item.id}`];
-          return (
-            <button
-              key={item.id}
-              type="button"
-              className="asset-card"
-              title={item.provenance.displayName ?? item.id}
-              onClick={() => { onPick(item); onClose(); }}
-            >
-              {thumbnail
-                ? <img src={thumbnail} alt="" />
-                : <span className="asset-icon"><ImageIcon size={14} /></span>}
-            </button>
-          );
-        })}
+        {images.slice(0, 60).map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className="asset-card"
+            title={item.provenance.displayName ?? item.id}
+            onClick={() => { onPick(item); onClose(); }}
+          >
+            <AssetThumb
+              projectId={projectId}
+              assetId={item.id}
+              fallback={<span className="asset-icon"><ImageIcon size={14} /></span>}
+            />
+          </button>
+        ))}
         {!images.length && (
           <p className="inspector-note">
             项目里还没有{label}。可以在素材节点里「导入本地{label}」，或先生成一个。

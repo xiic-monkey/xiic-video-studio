@@ -1,4 +1,4 @@
-import { NEUTRAL_VISUAL_FAMILIES } from './presetTypes';
+import { NEUTRAL_GENRE_FAMILIES, NEUTRAL_VISUAL_FAMILIES } from './presetTypes';
 import { findSlotPreset, findStylePack } from './stylePresets';
 import type { NodeStyleSlots } from './compose';
 import type { StyleSlot } from './presetTypes';
@@ -42,6 +42,14 @@ function visualConflict(packFamily: string, presetFamily: string): boolean {
   return true;
 }
 
+/** 题材同样有中性族：动画二次元 / 写实生活没有对应题材预设，跟任何题材都不算冲突。 */
+function themeConflict(packFamily: string, presetFamily: string): boolean {
+  if (packFamily === presetFamily) return false;
+  if (NEUTRAL_GENRE_FAMILIES.includes(packFamily as never)) return false;
+  if (NEUTRAL_GENRE_FAMILIES.includes(presetFamily as never)) return false;
+  return true;
+}
+
 /**
  * 节点选的槽位跟项目风格是不是两路。
  *
@@ -64,7 +72,7 @@ export function slotConflicts(packId: string | undefined, slots: NodeStyleSlots)
 
   const themeId = slots.theme;
   const theme = themeId ? findSlotPreset(themeId) : undefined;
-  if (theme && theme.slot === 'theme' && pack.family !== theme.group) {
+  if (theme && theme.slot === 'theme' && themeConflict(pack.family, theme.group)) {
     conflicts.push({
       slot: 'theme',
       slotLabel: SLOT_LABELS.theme,
