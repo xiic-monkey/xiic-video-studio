@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatLocationProfile, locationBlocks, parseLocationProfile, pickLocationBlock } from './locationProfile';
+import { formatLocationProfile, locationBlocks, parseLocationProfile } from './locationProfile';
 
 describe('location profile', () => {
   it('parses the locations out of the model output', () => {
@@ -64,19 +64,6 @@ describe('环境档案按地点取段', () => {
     const blocks = locationBlocks(profile);
     expect(blocks.map((block) => block.name)).toEqual(['暗房', '街口']);
     expect(blocks[0].text).toContain('空间：地下室，只有红灯');
-  });
-
-  it('取出来的一段不含原文佐证：那是给人核对的引文，不该进画面', () => {
-    const block = pickLocationBlock(profile, '暗房');
-    expect(block?.text).toContain('地点：暗房');
-    expect(block?.text).toContain('空间：地下室，只有红灯');
-    expect(block?.text).not.toContain('原文佐证');
-    expect(block?.text).not.toContain('她推开暗房的门。');
-  });
-
-  it('找不到地点时返回 undefined，不猜', () => {
-    expect(pickLocationBlock(profile, '天台')).toBeUndefined();
-    expect(pickLocationBlock(profile, '  ')).toBeUndefined();
   });
 
   it('不是「地点：」开头的结构化档案就不认', () => {

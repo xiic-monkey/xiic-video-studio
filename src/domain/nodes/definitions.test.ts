@@ -1,23 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import {
-  createNode, edgeRoleFor, getNodeDefinition, listNodeDefinitions, VIDEO_PORTS_BY_MODE, VIDEO_PORT_MODE, visibleInputPorts,
+  createNode, edgeRoleFor, getNodeDefinition, VIDEO_PORTS_BY_MODE, VIDEO_PORT_MODE, visibleInputPorts,
   type VideoMode,
 } from './definitions';
 
+const ALL_NODE_TYPES = [
+  'audio', 'audio_source', 'chapter_script', 'character', 'character_profile', 'continuity', 'coverage', 'dub', 'expression', 'group', 'image',
+  'image_source', 'inpaint', 'location_profile', 'location_variant', 'note', 'scene', 'scene_cast', 'script', 'shot_breakdown', 'shot_prompt',
+  'text', 'text_source', 'turnaround', 'upscale', 'variant', 'video', 'video_source',
+];
+
 describe('node definitions', () => {
   it('registers the primitive nodes plus the business ones', () => {
-    expect(listNodeDefinitions().map((def) => def.type).sort())
-      .toEqual([
-        'audio', 'audio_source', 'chapter_script', 'character', 'character_profile', 'continuity', 'coverage', 'dub', 'expression', 'group', 'image',
-        'image_source', 'inpaint', 'location_profile', 'location_variant', 'note', 'scene', 'scene_cast', 'script', 'shot_breakdown', 'shot_prompt',
-        'text', 'text_source', 'turnaround', 'upscale', 'variant', 'video', 'video_source',
-      ]);
+    expect(ALL_NODE_TYPES.filter((type) => getNodeDefinition(type))).toEqual(ALL_NODE_TYPES);
   });
 
   it('每个节点都写清楚了产物是什么', () => {
     // 节点名字只说类别，用户看不出跑完会拿到手什么。
     // 少写一句，界面上就会出现一个「用途不明确」的节点。
-    for (const def of listNodeDefinitions()) {
+    for (const type of ALL_NODE_TYPES) {
+      const def = getNodeDefinition(type)!;
       expect(def.product.trim(), `${def.type} 没写产物说明`).not.toBe('');
       expect(def.product.length, `${def.type} 的产物说明太短`).toBeGreaterThan(4);
     }

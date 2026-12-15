@@ -18,14 +18,6 @@ export function catalogCapability(id: string, capability: string): ModelCapabili
   return catalogModel(id)?.capabilities.find((item) => item.capability === capability);
 }
 
-/** 支持某能力的全部模型，按展示名排序。 */
-export function catalogModelsFor(capability: string): CatalogModel[] {
-  return CATALOG
-    .filter((model) => model.capabilities.some((item) => item.capability === capability))
-    .slice()
-    .sort((a, b) => a.displayName.localeCompare(b.displayName));
-}
-
 /** 按能力给出的通用参数，目录里没写参数时兜底。 */
 function genericParams(capability: string): ParamDef[] {
   switch (capability) {

@@ -45,14 +45,10 @@ export interface ShotBreakdown {
 /** 提示词里要求模型输出的 JSON 形状。 */
 export const SHOT_BREAKDOWN_JSON = '{"shots":[{"sceneHeading":"","framing":"","cameraMotion":"","durationSeconds":3,"action":"","dialogue":"","characters":[],"audioCue":"","emotionalBeat":"","hook":""}]}';
 
-/** 一集的镜头数下限。 */
-export const MIN_SHOTS = 3;
 /** 一集的镜头数上限。 */
 export const MAX_SHOTS = 12;
 /** 单镜时长上限（秒）。 */
 export const MAX_SHOT_SECONDS = 8;
-/** 一集总时长上限（秒）。 */
-export const MAX_TOTAL_SECONDS = 90;
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';

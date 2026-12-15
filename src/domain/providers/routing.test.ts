@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ModelCapability, ProviderProfile } from '../types';
 import { catalogCapability } from './catalog';
 import {
-  autoModels, effectiveCapability, keyIsCooling, planRoute, protocolOf, providersForModel,
+  autoModels, effectiveCapability, keyIsCooling, planRoute, protocolOf,
 } from './routing';
 
 function profile(
@@ -148,13 +148,8 @@ describe('effectiveCapability', () => {
   });
 });
 
-describe('autoModels / providersForModel', () => {
+describe('autoModels', () => {
   it('lists candidate models by priority', () => {
     expect(autoModels(profiles, 'video.generate').map((item) => item.providerId)).toEqual(['relay', 'official']);
-  });
-
-  it('lists the providers offering a model', () => {
-    expect(providersForModel(profiles, 'MiniMax-H3').map((item) => item.profile.id))
-      .toEqual(['official', 'relay', 'broken', 'disabled']);
   });
 });

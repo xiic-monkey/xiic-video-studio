@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { newShotBinding, previewShotReplacement, readShotBindings, setShotBinding, shotBindingsPayload, shotSpecHash } from './shots';
-describe('shot replacement', () => { it('asks for confirmation when retake is shorter', () => { const result = previewShotReplacement({ id: 'c', assetId: 'old', sourceInTicks: 0, sourceOutTicks: 100, }, { adoptionId: 'a', shotId: 's', slot: 'video', assetId: 'new', specHash: 'h', adoptedAt: '' }, { durationTicks: 50 }); expect(result.requiresConfirmation).toBe(true); expect(result.canKeepOut).toBe(false); }); });
+import { newShotBinding, readShotBindings, setShotBinding, shotBindingsPayload, shotSpecHash } from './shots';
 
 describe('shot specification hash', () => {
   it('stays stable for same specification and changes when production inputs change', () => {

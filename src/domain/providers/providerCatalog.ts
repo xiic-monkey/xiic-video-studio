@@ -225,19 +225,6 @@ export function isProviderConnected(profile: ProviderProfile): boolean {
     key.enabled !== false && key.status !== 'invalid' && key.hasSecret === true);
 }
 
-/** 已接入的供应商提供的模型 id 集合。 */
-export function connectedModelIds(profiles: ProviderProfile[]): Set<string> {
-  const ids = new Set<string>();
-  for (const profile of profiles) {
-    if (!isProviderConnected(profile)) continue;
-    for (const model of profile.models) {
-      if (model.enabled === false) continue;
-      ids.add(model.id);
-    }
-  }
-  return ids;
-}
-
 /** 目录外的模型：按模板给的能力与协议生成一条绑定。 */
 function customBinding(item: ProviderTemplateModel, vendor: string): ModelConfig {
   const capability = item.capability ?? primaryCapabilityOf(item.protocol);

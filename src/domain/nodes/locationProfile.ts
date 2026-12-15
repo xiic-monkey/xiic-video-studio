@@ -134,15 +134,3 @@ export function locationBlocks(profileText: string): LocationBlock[] {
   }
   return blocks;
 }
-
-/**
- * 按地点名挑出一段档案。
- *
- * 场景设定图一次只画一个地方：档案整段喂给出图模型会把几个地点揉成一张怪图，
- * 所以这里只取指定地点的那一段。找不到就返回 undefined，调用方按原样处理。
- */
-export function pickLocationBlock(profileText: string, name: string): LocationBlock | undefined {
-  const wanted = name.trim();
-  if (!wanted) return undefined;
-  return locationBlocks(profileText).find((block) => block.name === wanted);
-}

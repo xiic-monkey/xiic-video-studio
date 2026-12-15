@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ProviderProfile } from '../types';
 import {
-  connectedModelIds,
   isCustomProvider,
   isProviderConnected,
   profileFromCustom,
@@ -137,16 +136,6 @@ describe('接入状态', () => {
       enabled: false,
       keys: [{ id: 'default', label: 'k', keyRef: 'r', enabled: true, status: 'active', hasSecret: true }],
     }))).toBe(false);
-  });
-
-  it('已接入的模型 id 才进集合', () => {
-    const connected = profile({
-      id: 'a', name: 'A',
-      keys: [{ id: 'default', label: 'k', keyRef: 'r', enabled: true, status: 'active', hasSecret: true }],
-      models: [{ id: 'm1', displayName: 'M1', capabilities: [] }],
-    });
-    const pending = profile({ id: 'b', name: 'B', models: [{ id: 'm2', displayName: 'M2', capabilities: [] }] });
-    expect([...connectedModelIds([connected, pending])]).toEqual(['m1']);
   });
 });
 

@@ -1,4 +1,4 @@
-import { applyTimelineEdit, compileTimeline, TICKS_PER_SECOND, type TimelineData, type TimelineEdit, type ProbedAsset } from '../domain/media/timeline';
+import { applyTimelineEdit, TICKS_PER_SECOND, type TimelineData, type TimelineEdit } from '../domain/media/timeline';
 
 export interface TimelineControllerState { timeline: TimelineData; exportRevision: number; exportStatus: 'idle' | 'running' | 'succeeded' | 'failed' }
 export function createLocalCompose(projectId: string, boardId: string, orderedAssets: Array<{ id: string; duration?: number }>): TimelineData {
@@ -16,4 +16,3 @@ export function createLocalCompose(projectId: string, boardId: string, orderedAs
   };
 }
 export function commitTimelineEdit(state: TimelineControllerState, edit: TimelineEdit): TimelineControllerState { return { ...state, timeline: applyTimelineEdit(state.timeline, edit) }; }
-export function canConfirmExport(state: TimelineControllerState, assets: Record<string, ProbedAsset>): boolean { return !compileTimeline(state.timeline, assets).issues.some((issue) => issue.severity === 'error'); }

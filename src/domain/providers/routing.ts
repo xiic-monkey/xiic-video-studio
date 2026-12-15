@@ -169,19 +169,6 @@ export function planRoute(
   return { modelId, modelName, capability, pinned, candidates };
 }
 
-/** 某个模型目前由哪些供应商提供（模型管理视图用）。 */
-export function providersForModel(
-  profiles: ProviderProfile[],
-  modelId: string,
-): Array<{ profile: ProviderProfile; binding: ModelConfig }> {
-  const rows: Array<{ profile: ProviderProfile; binding: ModelConfig }> = [];
-  profiles.forEach((profile) => {
-    const binding = profile.models.find((model) => model.id === modelId);
-    if (binding) rows.push({ profile, binding });
-  });
-  return rows;
-}
-
 /** 还没选模型时，可自动挑选的模型（按路由顺序）。 */
 export interface AutoModel {
   modelId: string;

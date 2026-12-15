@@ -6,7 +6,6 @@ import {
   capabilityProtocols,
   catalogCapability,
   catalogModel,
-  catalogModelsFor,
   catalogParamOptions,
   catalogParams,
   protocolLabel,
@@ -49,7 +48,8 @@ describe('model catalog', () => {
   });
 
   it('declares durations and ratios for video models', () => {
-    for (const model of catalogModelsFor('video.generate')) {
+    const videoModels = CATALOG.filter((model) => model.capabilities.some((item) => item.capability === 'video.generate'));
+    for (const model of videoModels) {
       const capability = catalogCapability(model.id, 'video.generate')!;
       expect(capability.durations, model.id).toBeTruthy();
       expect(capability.ratios, model.id).toBeTruthy();
@@ -58,7 +58,7 @@ describe('model catalog', () => {
   });
 
   it('lists the built-in video models', () => {
-    const ids = catalogModelsFor('video.generate').map((model) => model.id);
+    const ids = CATALOG.filter((model) => model.capabilities.some((item) => item.capability === 'video.generate')).map((model) => model.id);
     expect(ids).toContain('MiniMax-H3');
     expect(ids).toContain('doubao-seedance-2-5-260628');
     expect(ids).toContain('doubao-seedance-2-5-flash-261115');

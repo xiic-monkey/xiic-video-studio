@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  MAX_SHOTS, MAX_SHOT_SECONDS, MAX_TOTAL_SECONDS, MIN_SHOTS,
+  MAX_SHOTS, MAX_SHOT_SECONDS,
   formatShotBreakdown, parseShotBreakdown, shotBreakdownContent,
 } from './shotBreakdown';
 
@@ -103,11 +103,5 @@ describe('AI 拆镜', () => {
     expect(shotBreakdownContent(node as never)).toBe('镜头 1\n景别：中景');
     expect(shotBreakdownContent({ ...node, type: 'script' } as never)).toBe('');
     expect(shotBreakdownContent(undefined)).toBe('');
-  });
-
-  it('规范里的镜头数与总时长上限是明确的', () => {
-    expect(MIN_SHOTS).toBe(3);
-    expect(MAX_SHOTS).toBe(12);
-    expect(MAX_TOTAL_SECONDS).toBe(90);
   });
 });

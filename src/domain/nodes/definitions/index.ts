@@ -1,5 +1,5 @@
 import { newId } from '../../ids';
-import type { BoardNode, EdgeRole, ProviderProfile } from '../../types';
+import type { BoardNode, EdgeRole } from '../../types';
 import type { NodeContext, NodeDefinition, PortDef, VideoNodeData } from '../types';
 import { DEFAULT_ROLE } from './kit';
 import { audioNode, dubNode, imageNode, inpaintNode, textNode, upscaleNode, videoNode } from './media';
@@ -46,12 +46,6 @@ const registry = new Map<string, NodeDefinition<any>>([
 export function getNodeDefinition(type: string): NodeDefinition<any> | undefined {
   return registry.get(type);
 }
-
-
-export function listNodeDefinitions(): NodeDefinition<any>[] {
-  return [...registry.values()];
-}
-
 
 export function createNode(
   type: string,
@@ -163,18 +157,6 @@ export function visibleInputPorts(def: NodeDefinition<any>, node: BoardNode): Po
  */
 export function edgeRoleFor(source: PortDef, target: PortDef): EdgeRole {
   return target.role ?? source.role ?? DEFAULT_ROLE[source.dataType] ?? 'reference_image';
-}
-
-
-export function providerSupports(profile: ProviderProfile, capability: string): boolean {
-  return profile.enabled && profile.models.some((model) =>
-    model.capabilities.some((item) => item.capability === capability));
-}
-
-
-export function capabilityFor(profile: ProviderProfile, modelId: string, capability: string) {
-  return profile.models.find((model) => model.id === modelId)
-    ?.capabilities.find((item) => item.capability === capability);
 }
 
 export { sourceNodeType, sourceNodeKindFor };

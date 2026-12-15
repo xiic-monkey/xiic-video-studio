@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildBreakdownDiff, buildBreakdownThreeWayDiff, makeLocalBreakdownDraft, validateBreakdownDraft, type BreakdownDraft } from './breakdown';
+import { buildBreakdownThreeWayDiff, makeLocalBreakdownDraft, validateBreakdownDraft, type BreakdownDraft } from './breakdown';
 
 const draft: BreakdownDraft = { scriptId: 's', scriptRevision: 1, subjects: ['hero'], shots: [{ localId: 'shot-1', source: { startLine: 1, endLine: 2 }, action: '走进房间', dialogue: '你好', subjectRefs: ['hero'] }] };
 describe('breakdown drafts', () => {
@@ -25,12 +25,6 @@ describe('breakdown drafts', () => {
   it('leaves the scene heading empty before the first heading line', () => {
     const result = makeLocalBreakdownDraft('script-a', 1, '开门\n第 1 场 客厅 · 夜\n“你来了。”');
     expect(result.shots.map((shot) => shot.sceneHeading)).toEqual(['', '第 1 场 客厅 · 夜']);
-  });
-  it('preserves human edits and marks ambiguous anchors', () => {
-    const next = { ...draft, shots: [{ ...draft.shots[0], action: '停下' }, { ...draft.shots[0], localId: 'shot-2' }] };
-    const diff = buildBreakdownDiff(next, draft);
-    expect(diff.changed).toHaveLength(1);
-    expect(diff.ambiguous).toHaveLength(1);
   });
   it('separates model changes from human conflicts and keeps adopted media metadata', () => {
     const baseline = draft;

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { candidateKind } from './candidate';
-import { listNodeDefinitions } from './definitions';
+
+const ALL_NODE_TYPES = [
+  'audio', 'audio_source', 'chapter_script', 'character', 'character_profile', 'continuity', 'coverage', 'dub', 'expression', 'group', 'image',
+  'image_source', 'inpaint', 'location_profile', 'location_variant', 'note', 'scene', 'scene_cast', 'script', 'shot_breakdown', 'shot_prompt',
+  'text', 'text_source', 'turnaround', 'upscale', 'variant', 'video', 'video_source',
+];
 
 describe('节点产物种类', () => {
   it('maps node types to candidate kinds', () => {
@@ -18,8 +23,8 @@ describe('节点产物种类', () => {
   });
 
   it('每个节点的产物种类都能定下来（不会出现 undefined）', () => {
-    for (const def of listNodeDefinitions()) {
-      expect(['image', 'video', 'audio', 'text'], def.type).toContain(candidateKind(def.type));
+    for (const type of ALL_NODE_TYPES) {
+      expect(['image', 'video', 'audio', 'text'], type).toContain(candidateKind(type));
     }
   });
 });

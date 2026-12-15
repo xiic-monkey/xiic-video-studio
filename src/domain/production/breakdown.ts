@@ -1,6 +1,5 @@
 export interface BreakdownShot { localId: string; source: { startLine: number; endLine: number }; action: string; dialogue: string; subjectRefs: string[]; sceneHeading?: string }
 export interface BreakdownDraft { scriptId: string; scriptRevision: number; shots: BreakdownShot[]; subjects: string[] }
-export interface BreakdownDiff { added: BreakdownShot[]; changed: BreakdownShot[]; unchanged: BreakdownShot[]; ambiguous: BreakdownShot[] }
 export interface AppliedBreakdownShot extends BreakdownShot { entityId: string; selected?: unknown; bindings?: unknown; title?: string }
 export interface BreakdownThreeWayDiff {
   added: BreakdownShot[];
@@ -67,21 +66,6 @@ export function validateBreakdownDraft(draft: BreakdownDraft, lineCount: number)
     if (shot.subjectRefs.some((id) => !draft.subjects.includes(id))) issues.push(`BREAKDOWN_SUBJECT_UNKNOWN:${shot.localId}`);
   }
   return issues;
-}
-
-export function buildBreakdownDiff(draft: BreakdownDraft, baseline: BreakdownDraft | undefined): BreakdownDiff {
-  if (!baseline) return { added: draft.shots, changed: [], unchanged: [], ambiguous: [] };
-  const byAnchor = new Map(baseline.shots.map((shot) => [`${shot.source.startLine}:${shot.source.endLine}`, shot]));
-  const added: BreakdownShot[] = [], changed: BreakdownShot[] = [], unchanged: BreakdownShot[] = [], ambiguous: BreakdownShot[] = [];
-  for (const shot of draft.shots) {
-    const existing = byAnchor.get(`${shot.source.startLine}:${shot.source.endLine}`);
-    if (!existing) { added.push(shot); continue; }
-    if (existing.action === shot.action && existing.dialogue === shot.dialogue && JSON.stringify(existing.subjectRefs) === JSON.stringify(shot.subjectRefs)) unchanged.push(shot);
-    else changed.push(shot);
-  }
-  const anchors = draft.shots.map((shot) => `${shot.source.startLine}:${shot.source.endLine}`);
-  for (const shot of baseline.shots) if (anchors.filter((anchor) => anchor === `${shot.source.startLine}:${shot.source.endLine}`).length > 1) ambiguous.push(shot);
-  return { added, changed, unchanged, ambiguous };
 }
 
 function anchorOf(shot: BreakdownShot): string {
